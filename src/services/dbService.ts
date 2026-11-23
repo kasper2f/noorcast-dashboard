@@ -3,6 +3,56 @@ import { getMessaging, getToken, onMessage } from 'firebase/messaging';
 
 // رابط الـ Web App الخاص بـ Google Sheets السحابي
 const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzlL0sfoWhBFXXoLd9ZiPu6boq9WvLlalu4_kf6DkXMdQtmf-XMM32Hxrq0TzFPga3K/exec';
+const ADMIN_SESSION_TOKEN_KEY = 'noorcast_app_session_token';
+
+type ScriptResponse<T = unknown> = {
+  ok?: boolean;
+  success?: boolean;
+  error?: string;
+  data?: T;
+  session?: { token: string; user: { email: string; username: string; role: string } };
+  record?: T;
+};
+
+async function postScriptAction<T = unknown>(payload: Record<string, unknown>): Promise<ScriptResponse<T>> {
+  const response = await fetch(GOOGLE_SCRIPT_URL, {
+    method: 'POST',
+    mode: 'cors',
+    headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error(`Google Apps Script returned ${response.status}`);
+  const result = await response.json() as ScriptResponse<T>;
+  if (result.ok === false || result.success === false || result.error) {
+    throw new Error(result.error || 'تعذر إكمال العملية في Google Sheets.');
+  }
+  return result;
+}
+
+async function postPrivateAction<T = unknown>(payload: Record<string, unknown>): Promise<ScriptResponse<T>> {
+  const token = typeof window !== 'undefined' ? sessionStorage.getItem(ADMIN_SESSION_TOKEN_KEY) : null;
+  if (!token) throw new Error('انتهت الجلسة. سجّل الدخول مجددًا.');
+  return postScriptAction<T>({ ...payload, authToken: token });
+}
+
+export async function loginAdmin(email: string, password: string) {
+  const result = await postScriptAction({ action: 'loginAdmin', email, password });
+  if (!result.session?.token || !result.session.user) throw new Error('بيانات الدخول غير صحيحة.');
+  return result.session;
+}
+
+export async function endAdminSession(token: string): Promise<void> {
+  try {
+    await postScriptAction({ action: 'logoutAdmin', authToken: token });
+  } catch {
+    // Local logout still succeeds if the Apps Script endpoint is temporarily unavailable.
+  }
+}
+
+async function getPrivateSheet<T = unknown[]>(action: string): Promise<T> {
+  const result = await postPrivateAction<T>({ action: 'getPrivateSheet', resource: action });
+  return (result.data ?? []) as T;
+}
 
 // 🛡️ ذاكرة مؤقتة محلية لمنع اختفاء البيانات وتذبذب الشاشات (In-Memory Fallback Cache)
 const memoryCache: { [key: string]: { data: any, timestamp: number } } = {};
@@ -131,7 +181,7 @@ export const requestNotificationPermission = async () => {
       try {
         let registration = await navigator.serviceWorker.getRegistration();
         if (!registration && 'serviceWorker' in navigator) {
-          registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' }).catch(() => null);
+          registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' }).catch(() => undefined);
         }
         if (registration && 'ready' in navigator.serviceWorker) {
           await navigator.serviceWorker.ready;
@@ -140,7 +190,7 @@ export const requestNotificationPermission = async () => {
         const messaging = getMessaging(app);
         const fcmToken = await getToken(messaging, { 
           vapidKey: 'BDPwZ_Eb6m39a4W1yHB4Qkd8KhFsukCrHxNZT81xsO764mrjbOSxlsO7dtLQPi8a2nBRD9Dj9khoUcw4jsk7Qqw',
-          serviceWorkerRegistration: registration || undefined
+          serviceWorkerRegistration: registration ?? undefined
         }).catch(() => null);
 
         if (fcmToken) token = fcmToken;
@@ -252,8 +302,8 @@ export const logDashboardAction = async (action: string, target: string, details
   } catch (error) {}
 };
 
-export const getAuditLogs = async (forceRefresh = false) => safeFetchFromSheet('getAuditLogs', 'AuditLogs', forceRefresh);
-export const getHRActionLogs = async (forceRefresh = false) => safeFetchFromSheet('getHRActionLogs', 'HRActionLogs', forceRefresh);
+export const getAuditLogs = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getAuditLogs'); };
+export const getHRActionLogs = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getHRActionLogs'); };
 
 export const updateEmployeeStatusInSheet = async (username: string, newStatus: string) => {
   try {
@@ -299,14 +349,14 @@ export const submitAdministrativeAction = async (actionData: { employeeUsername:
 
 // الدوال العامة لجلب البيانات مع دعم forceRefresh لجلب البيانات الطازجة من الشيت مباشرة عند الطلب
 export const getOrders = async (forceRefresh = false) => safeFetchFromSheet('get', 'Orders', forceRefresh);
-export const getAdmins = async (forceRefresh = false) => safeFetchFromSheet('getAdmins', 'Admins', forceRefresh);
 export const getServices = async (forceRefresh = false) => {
   const data = await safeFetchFromSheet('getServices', 'Services', forceRefresh);
   return Array.isArray(data) ? data.map((s: any) => ({ ...s, category: s.category ? String(s.category).trim() : 'أخرى' })) : [];
 };
 export const getCoupons = async (forceRefresh = false) => safeFetchFromSheet('getCoupons', 'Coupons', forceRefresh);
 export const getExpensesSheet = async (forceRefresh = false) => {
-  const validData = await safeFetchFromSheet('getExpenses', 'ExpensesSheet', forceRefresh);
+  void forceRefresh;
+  const validData = await getPrivateSheet<any[]>('getExpenses');
   if (Array.isArray(validData)) {
     return validData.filter((item: any) => {
       const desc = String(item.description || '').toLowerCase();
@@ -316,18 +366,18 @@ export const getExpensesSheet = async (forceRefresh = false) => {
   }
   return [];
 };
-export const getHRPayrollSheet = async (forceRefresh = false) => safeFetchFromSheet('getHR', 'HRPayrollSheet', forceRefresh);
-export const getInvestorsSheet = async (forceRefresh = false) => safeFetchFromSheet('getInvestors', 'InvestorsSheet', forceRefresh);
-export const getInvoicesSheet = async (forceRefresh = false) => safeFetchFromSheet('getInvoices', 'InvoicesSheet', forceRefresh);
-export const getIncomingBillsSheet = async (forceRefresh = false) => safeFetchFromSheet('getIncomingBills', 'IncomingBillsSheet', forceRefresh);
+export const getHRPayrollSheet = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getHR'); };
+export const getInvestorsSheet = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getInvestors'); };
+export const getInvoicesSheet = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getInvoices'); };
+export const getIncomingBillsSheet = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getIncomingBills'); };
 export const getClientContractsSheet = async (forceRefresh = false) => safeFetchFromSheet('getClientContracts', 'ClientContracts', forceRefresh);
 export const getEmployeeContractsSheet = async (forceRefresh = false) => safeFetchFromSheet('getEmployeeContracts', 'EmployeeContracts', forceRefresh);
 export const getFreelancerContractsSheet = async (forceRefresh = false) => safeFetchFromSheet('getFreelancerContracts', 'FreelancerContracts', forceRefresh);
 export const getGeneralDocumentsSheet = async (forceRefresh = false) => safeFetchFromSheet('getGeneralDocuments', 'GeneralDocuments', forceRefresh);
 export const getMarketingSocialSheet = async (forceRefresh = false) => safeFetchFromSheet('getMarketingSocial', 'MarketingSocial', forceRefresh);
-export const getQuotesSheet = async (forceRefresh = false) => safeFetchFromSheet('getQuotes', 'QuotesSheet', forceRefresh);
+export const getQuotesSheet = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getQuotes'); };
 export const getFreelanceSheet = async (forceRefresh = false) => safeFetchFromSheet('getFreelance', 'FreelanceSheet', forceRefresh);
-export const getFreelanceFinanceSheet = async (forceRefresh = false) => safeFetchFromSheet('getFreelanceFinance', 'FreelanceFinance', forceRefresh);
+export const getFreelanceFinanceSheet = async (forceRefresh = false) => { void forceRefresh; return getPrivateSheet<any[]>('getFreelanceFinance'); };
 export const getProjects = async (forceRefresh = false) => safeFetchFromSheet('getProjects', 'Projects', forceRefresh);
 export const getTasks = async (forceRefresh = false) => safeFetchFromSheet('getTasks', 'Tasks', forceRefresh);
 
@@ -404,12 +454,7 @@ export const deleteService = async (serviceId: string) => {
 
 export const saveExpenseToSheet = async (expenseData: any) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'addExpense', ...expenseData })
-    });
+    await postPrivateAction({ action: 'addExpense', ...expenseData });
     await logDashboardAction('SAVE_EXPENSE', expenseData.description, `تم حفظ مصروف بمبلغ ${expenseData.amount} ر.س`);
     return "Success";
   } catch (error) {
@@ -434,12 +479,7 @@ export const addHREntryToSheet = async (hrData: any) => {
 
 export const saveInvestorToSheet = async (investorData: any) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'saveInvestor', ...investorData })
-    });
+    await postPrivateAction({ action: 'saveInvestor', ...investorData });
     await logDashboardAction('SAVE_INVESTOR', investorData.name, `تم حفظ بيانات المستثمر بنسبة ملكية ${investorData.ownershipPercentage}%`);
     return "Success";
   } catch (error) {
@@ -455,14 +495,9 @@ export const saveInvoiceToSheet = async (invoiceData: any) => {
       discount: invoiceData.discount || 0
     };
 
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'saveInvoice', ...payload })
-    });
+    const result = await postPrivateAction({ action: 'saveInvoice', ...payload });
     await logDashboardAction('SAVE_INVOICE', invoiceData.number || 'Invoice', `تم حفظ الفاتورة بقيمة ${invoiceData.amount} ر.س`);
-    return "Success";
+    return result.record ?? result.data ?? 'Success';
   } catch (error) {
     throw error;
   }
@@ -470,17 +505,37 @@ export const saveInvoiceToSheet = async (invoiceData: any) => {
 
 export const saveIncomingBillToSheet = async (billData: any) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'saveIncomingBill', ...billData })
-    });
+    const result = await postPrivateAction({ action: 'saveIncomingBill', ...billData });
     await logDashboardAction('SAVE_INCOMING_BILL', billData.supplier || 'Bill', `تم حفظ الفاتورة الواردة بقيمة ${billData.amount} ر.س`);
-    return "Success";
+    return result.record ?? result.data ?? 'Success';
   } catch (error) {
     throw error;
   }
+};
+
+export const issueInvoiceToSheet = async (id: string) => {
+  const result = await postPrivateAction({ action: 'issueInvoice', id });
+  return result.record ?? result.data;
+};
+
+export const updateInvoicePaymentStatusToSheet = async (id: string, status: string) => {
+  return postPrivateAction({ action: 'updateInvoicePaymentStatus', id, status });
+};
+
+export const updateInvoiceFileToSheet = async (id: string, fileUrl: string) => {
+  return postPrivateAction({ action: 'updateInvoiceFile', id, fileUrl });
+};
+
+export const updateIncomingBillPaymentStatusToSheet = async (id: string, status: string) => {
+  return postPrivateAction({ action: 'updateIncomingBillPaymentStatus', id, status });
+};
+
+export const updateIncomingBillReviewStatusToSheet = async (id: string, documentStatus: string) => {
+  return postPrivateAction({ action: 'updateIncomingBillReviewStatus', id, documentStatus });
+};
+
+export const updateIncomingBillFileToSheet = async (id: string, fileUrl: string) => {
+  return postPrivateAction({ action: 'updateIncomingBillFile', id, fileUrl });
 };
 
 export const saveClientContractToSheet = async (contractData: any) => {
@@ -575,13 +630,7 @@ export const saveQuoteToSheet = async (quoteData: any) => {
       discount: quoteData.discount || 0
     };
 
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'saveQuote', ...payload })
-    });
-    return "Success";
+    return await postPrivateAction({ action: 'saveQuote', ...payload });
   } catch (error) {
     throw error;
   }
@@ -617,12 +666,7 @@ export const deleteFreelanceFromSheet = async (id: string) => {
 
 export const saveFreelanceFinanceToSheet = async (data: any) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'saveFreelanceFinance', ...data })
-    });
+    await postPrivateAction({ action: 'saveFreelanceFinance', ...data });
     return "Success";
   } catch (error) {
     throw error;
@@ -631,12 +675,7 @@ export const saveFreelanceFinanceToSheet = async (data: any) => {
 
 export const deleteFreelanceFinanceFromSheet = async (id: string) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'deleteFreelanceFinance', id })
-    });
+    await postPrivateAction({ action: 'deleteFreelanceFinance', id });
     return "Success";
   } catch (error) {
     throw error;
@@ -710,7 +749,8 @@ export const deleteTaskFromSheet = async (taskId: string) => {
 // 1. جلب بيانات الشركة من السحابة
 export const getCompanyProfileSheet = async (forceRefresh = false) => {
   try {
-    const data = await safeFetchFromSheet('getCompanyProfile', 'CompanyProfile', forceRefresh);
+    void forceRefresh;
+    const data = await getPrivateSheet<any[]>('getCompanyProfile');
     if (Array.isArray(data) && data.length > 0) {
       return data[0]; 
     }
@@ -724,13 +764,8 @@ export const getCompanyProfileSheet = async (forceRefresh = false) => {
 // 2. حفظ بيانات الشركة إلى السحابة
 export const saveCompanyProfileToSheet = async (profileData: any) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'saveCompanyProfile', ...profileData })
-    });
-    return "Success";
+    const result = await postPrivateAction({ action: 'saveCompanyProfile', ...profileData });
+    return result.record ?? 'Success';
   } catch (error) {
     throw error;
   }
@@ -739,38 +774,21 @@ export const saveCompanyProfileToSheet = async (profileData: any) => {
 // 3. حذف عرض سعر
 export const deleteQuoteFromSheet = async (id: string) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'deleteQuote', id })
-    });
-    return "Success";
+    return await postPrivateAction({ action: 'deleteQuote', id });
   } catch (error) { throw error; }
 };
 
 // 4. حذف فاتورة صادرة
 export const deleteInvoiceFromSheet = async (id: string) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'deleteInvoice', id })
-    });
-    return "Success";
+    return await postPrivateAction({ action: 'deleteInvoice', id });
   } catch (error) { throw error; }
 };
 
 // 5. حذف فاتورة التزام (وارد) والمصروف المرتبط بها
 export const deleteIncomingBillFromSheet = async (id: string) => {
   try {
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'deleteIncomingBill', id })
-    });
-    // حذف قيد المصروف المرتبط إن وجد
-    await fetch(GOOGLE_SCRIPT_URL, {
-      method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'deleteExpense', id: `EXP-BILL-${id}` })
-    });
-    return "Success";
+    return await postPrivateAction({ action: 'deleteIncomingBill', id });
   } catch (error) { throw error; }
 };
 

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { FiPlus, FiFileText, FiDownload, FiDollarSign, FiSettings, FiEdit2, FiTrash2, FiSearch, FiCreditCard, FiUpload, FiRefreshCw, FiX } from 'react-icons/fi';
 import {  
   saveInvoiceToSheet,  
@@ -6,6 +7,12 @@ import {
   saveIncomingBillToSheet,  
   getFreelanceFinanceSheet,  
   saveFreelanceFinanceToSheet,
+  issueInvoiceToSheet,
+  updateInvoicePaymentStatusToSheet,
+  updateInvoiceFileToSheet,
+  updateIncomingBillPaymentStatusToSheet,
+  updateIncomingBillReviewStatusToSheet,
+  updateIncomingBillFileToSheet,
   getInvoicesSheet,
   getIncomingBillsSheet,
   getQuotesSheet,
@@ -18,9 +25,24 @@ import {
   getCompanyProfileSheet,
   saveCompanyProfileToSheet
 } from '@/services/dbService';
+import { calculateInvoiceVat, parseMoney, SAUDI_STANDARD_VAT_RATE } from '@/utils/vat';
+import type { InvoiceLineItem, VatTreatment } from '@/types/invoice';
+import { useAuthContext } from '@/context/AuthContext';
 
 export default function SalesContractsPage() {
-  const [activeTab, setActiveTab] = useState<'quotes' | 'invoices' | 'incoming_bills'>('quotes');
+  const { adminData } = useAuthContext();
+  const canManageCompanyProfile = adminData?.role === 'admin';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const [activeTab, setActiveTabState] = useState<'quotes' | 'invoices' | 'incoming_bills'>(
+    initialTab === 'invoices' || initialTab === 'incoming_bills' ? initialTab : 'quotes'
+  );
+  const setActiveTab = (tab: 'quotes' | 'invoices' | 'incoming_bills') => {
+    setActiveTabState(tab);
+    if (tab === 'quotes') searchParams.delete('tab');
+    else searchParams.set('tab', tab);
+    setSearchParams(searchParams, { replace: true });
+  };
   
   const [searchTerm, setSearchTerm] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -34,6 +56,10 @@ export default function SalesContractsPage() {
     const num = parseFloat(cleanStr);
     return isNaN(num) ? 0 : num;
   };
+
+  const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[char] || char));
 
   const formatDate = (dateStr: any) => {
     if (!dateStr) return '-';
@@ -53,28 +79,13 @@ export default function SalesContractsPage() {
 
   const [companyInfo, setCompanyInfo] = useState(() => {
     try {
-      const saved = localStorage.getItem('noorcast_company_profile');
+      const saved = sessionStorage.getItem('noorcast_company_profile');
       return saved ? JSON.parse(saved) : {
-        name: 'شركة نوركاست للإعلام والإنتاج',
-        mainCompanyName: 'شركة النوركاست العالمية المحدودة',
-        crNumber: '1010000000',
-        vatNumber: '300000000000003',
-        city: 'الرياض، المملكة العربية السعودية',
-        bankName: 'مصرف الراجحي',
-        bankAccountName: 'شركة نوركاست للإعلام والإنتاج',
-        bankIban: 'SA0380000000108010000003'
+        name: '', mainCompanyName: '', crNumber: '', vatNumber: '', city: '',
+        bankName: '', bankAccountName: '', bankIban: ''
       };
     } catch {
-      return { 
-        name: 'شركة نوركاست للإعلام والإنتاج', 
-        mainCompanyName: 'شركة النوركاست العالمية المحدودة',
-        crNumber: '1010000000', 
-        vatNumber: '300000000000003', 
-        city: 'الرياض',
-        bankName: 'مصرف الراجحي',
-        bankAccountName: 'شركة نوركاست للإعلام والإنتاج',
-        bankIban: 'SA0380000000108010000003'
-      };
+      return { name: '', mainCompanyName: '', crNumber: '', vatNumber: '', city: '', bankName: '', bankAccountName: '', bankIban: '' };
     }
   });
 
@@ -102,21 +113,27 @@ export default function SalesContractsPage() {
   const [newInvoice, setNewInvoice] = useState({ 
     clientName: '', 
     clientTaxNumber: '', 
-    status: 'تم الإرسال', 
+    status: 'قيد الانتظار',
     dueDate: new Date().toISOString().split('T')[0], 
     file: null as File | null,
     discount: 0,
-    items: [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0 }]
+    amountBasis: 'exclusive' as 'exclusive' | 'inclusive',
+    items: [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0, vatTreatment: 'unknown' as VatTreatment }]
   });
   
   const [newBill, setNewBill] = useState({  
     supplier: '',  
+    supplierTaxNumber: '',
+    supplierInvoiceNumber: '',
+    invoiceDate: new Date().toISOString().split('T')[0],
     category: 'إيجار المقر',  
     customCategory: '',  
-    amount: 0,  
-    status: 'مسددة',  
-    frequency: 'شهري',
-    isTaxable: true,
+    amount: '',
+    vatAmount: '',
+    vatTreatment: 'unknown' as VatTreatment,
+    recoverablePercent: '',
+    status: 'قيد الانتظار',
+    frequency: 'سداد لمرة واحدة',
     dueDate: new Date().toISOString().split('T')[0],  
     file: null as File | null  
   });
@@ -127,7 +144,7 @@ export default function SalesContractsPage() {
       const cloudData = await getCompanyProfileSheet();
       if (cloudData) {
         setCompanyInfo(cloudData);
-        localStorage.setItem('noorcast_company_profile', JSON.stringify(cloudData));
+        sessionStorage.setItem('noorcast_company_profile', JSON.stringify(cloudData));
       }
     };
     fetchCompanyData();
@@ -169,24 +186,29 @@ export default function SalesContractsPage() {
 
       if (Array.isArray(cloudInvoices)) {
         setInvoices(cloudInvoices.map((inv: any) => {
-          let parsedItems = [];
+          let parsedItems: InvoiceLineItem[] = [];
           try {
             parsedItems = typeof inv.items === 'string' ? JSON.parse(inv.items) : (inv.items || []);
           } catch {
-            parsedItems = [{ serviceName: inv.serviceType || 'خدمة', quantity: 1, description: '', unitPrice: cleanPrice(inv.amount) / 1.15, discountPercent: 0 }];
+            parsedItems = [];
           }
+          const documentStatus = String(inv.documentStatus || 'legacy');
           return {
             id: String(inv.id || inv.number || 'INV'),
+            number: String(inv.number || ''),
             client: String(inv.client || ''),
             clientTaxNumber: String(inv.clientTaxNumber || ''),
-            items: parsedItems.length > 0 ? parsedItems : [{ serviceName: 'خدمة', quantity: 1, description: '', unitPrice: cleanPrice(inv.amount) / 1.15, discountPercent: 0 }],
-            amount: Number(inv.amount || 0) / 1.15,
-            vat: Number(inv.amount || 0) - (Number(inv.amount || 0) / 1.15),
-            total: Number(inv.amount || 0),
+            items: parsedItems,
+            amount: inv.subtotalExcludingVat === '' || inv.subtotalExcludingVat == null ? null : Number(inv.subtotalExcludingVat),
+            vat: inv.vatAmount === '' || inv.vatAmount == null ? null : Number(inv.vatAmount),
+            total: inv.totalIncludingVat === '' || inv.totalIncludingVat == null ? Number(inv.amount || 0) : Number(inv.totalIncludingVat),
             discount: cleanPrice(inv.discount || 0),
             status: String(inv.status || 'تم الإرسال'),
+            documentStatus,
+            amountBasis: String(inv.amountBasis || 'exclusive'),
             dueDate: formatDate(inv.dueDate),
             date: formatDate(inv.date),
+            issuedAt: inv.issuedAt || '',
             fileUrl: inv.fileUrl || '',
             fileName: inv.fileUrl ? 'فاتورة_صادرة.pdf' : ''
           };
@@ -197,13 +219,20 @@ export default function SalesContractsPage() {
         setIncomingBills(cloudBills.map((b: any) => ({
           id: String(b.id || 'BILL'),
           supplier: String(b.supplier || ''),
+          supplierTaxNumber: String(b.supplierTaxNumber || ''),
+          supplierInvoiceNumber: String(b.supplierInvoiceNumber || ''),
+          invoiceDate: formatDate(b.invoiceDate),
           category: String(b.category || ''),
           amount: Number(b.amount || 0),
+          vatAmount: b.vatAmount === '' || b.vatAmount == null ? null : Number(b.vatAmount),
+          vatTreatment: String(b.vatTreatment || 'unknown'),
+          recoverablePercent: b.recoverablePercent === '' || b.recoverablePercent == null ? null : Number(b.recoverablePercent),
+          recoverableVatAmount: b.recoverableVatAmount === '' || b.recoverableVatAmount == null ? null : Number(b.recoverableVatAmount),
+          documentStatus: String(b.documentStatus || 'legacy'),
           frequency: String(b.frequency || 'شهري'),
           dueDate: formatDate(b.dueDate),
           date: formatDate(b.date),
-          status: String(b.status || 'مسددة'),
-          isTaxable: b.isTaxable !== false && b.isTaxable !== 'false',
+          status: String(b.status || 'غير معروف'),
           fileUrl: b.fileUrl || '',
           fileName: b.fileUrl ? 'فاتورة_التزام.pdf' : ''
         })));
@@ -247,17 +276,14 @@ export default function SalesContractsPage() {
     setNewInvoice({ ...newInvoice, items: updatedItems });
   };
   const handleAddInvoiceItem = () => {
-    setNewInvoice({ ...newInvoice, items: [...newInvoice.items, { serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0 }] });
+    setNewInvoice({ ...newInvoice, items: [...newInvoice.items, { serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0, vatTreatment: 'unknown' }] });
   };
   const handleRemoveInvoiceItem = (index: number) => {
     if (newInvoice.items.length === 1) return;
     setNewInvoice({ ...newInvoice, items: newInvoice.items.filter((_, i) => i !== index) });
   };
-  const calculateInvoiceSubtotal = () => {
-    const sumItems = newInvoice.items.reduce((sum, item) => sum + calculateItemSubtotal(item), 0);
-    const generalDisc = cleanPrice(newInvoice.discount);
-    return Math.max(0, sumItems - (sumItems * (generalDisc / 100)));
-  };
+  const invoiceTotals = calculateInvoiceVat(newInvoice.items as InvoiceLineItem[], newInvoice.amountBasis, newInvoice.discount);
+  const invoiceHasUnknownTreatment = newInvoice.items.some((item) => item.vatTreatment === 'unknown');
 
   const syncFreelancerStatusOnBillPaid = async (supplierName: string) => {
     try {
@@ -278,28 +304,16 @@ export default function SalesContractsPage() {
   };
 
   const handleUpdateInvoiceStatus = async (id: string, newStatus: string) => {
+    const target = invoices.find((inv) => inv.id === id);
+    if (!target || target.documentStatus !== 'issued') {
+      alert('لا يمكن تغيير حالة السداد إلا لفاتورة معتمدة.');
+      return;
+    }
     setIsSubmitting(true);
     try {
-      const updated = invoices.map(inv => inv.id === id ? { ...inv, status: newStatus } : inv);
-      setInvoices(updated);
-      
-      const targetInv = updated.find(i => i.id === id);
-      if (targetInv) {
-        await saveInvoiceToSheet({
-          id: targetInv.id,
-          number: targetInv.id,
-          client: targetInv.client,
-          clientTaxNumber: targetInv.clientTaxNumber || '',
-          amount: targetInv.total || targetInv.amount,
-          status: newStatus,
-          dueDate: targetInv.dueDate || new Date().toISOString().split('T')[0],
-          isExternal: true,
-          fileUrl: targetInv.fileUrl || '',
-          discount: targetInv.discount || 0,
-          items: JSON.stringify(targetInv.items)
-        });
-      }
-      alert(`تم تحديث حالة الفاتورة الصادرة إلى [${newStatus}] سحابياً بنجاح! 🔄☁️`);
+      await updateInvoicePaymentStatusToSheet(id, newStatus);
+      setInvoices((current) => current.map((inv) => inv.id === id ? { ...inv, status: newStatus } : inv));
+      alert('تم تحديث حالة السداد.');
     } catch (err) {
       console.error(err);
       alert("حدث خطأ أثناء التحديث السحابي.");
@@ -309,33 +323,14 @@ export default function SalesContractsPage() {
   };
 
   const handleUpdateBillStatus = async (id: string, newStatus: string) => {
+    const targetBill = incomingBills.find((bill) => bill.id === id);
+    if (!targetBill) return;
     setIsSubmitting(true);
     try {
-      let targetBill: any = null;
-      const updated = incomingBills.map(bill => {
-        if (bill.id === id) {
-          targetBill = { ...bill, status: newStatus };
-          return targetBill;
-        }
-        return bill;
-      });
-      setIncomingBills(updated);
+      await updateIncomingBillPaymentStatusToSheet(id, newStatus);
+      setIncomingBills((current) => current.map((bill) => bill.id === id ? { ...bill, status: newStatus } : bill));
 
-      if (targetBill) {
-        await saveIncomingBillToSheet({
-          id: targetBill.id,
-          supplier: targetBill.supplier,
-          category: targetBill.category,
-          amount: targetBill.amount,
-          status: newStatus,
-          frequency: targetBill.frequency,
-          dueDate: targetBill.dueDate,
-          date: targetBill.date,
-          isTaxable: targetBill.isTaxable ?? true,
-          fileUrl: targetBill.fileUrl || ''
-        });
-
-        if (newStatus === 'مسددة') {
+      if (newStatus === 'مسددة') {
           await saveExpenseToSheet({
             id: `EXP-BILL-${targetBill.id}`,
             description: targetBill.supplier,
@@ -347,12 +342,31 @@ export default function SalesContractsPage() {
           });
 
           await syncFreelancerStatusOnBillPaid(targetBill.supplier);
-        }
       }
-      alert(`تم تحديث حالة الالتزام الوارد إلى [${newStatus}] وترحيله سحابياً بنجاح! 🔄☁️`);
+      alert('تم تحديث حالة السداد.');
     } catch (err) {
       console.error(err);
       alert("حدث خطأ أثناء التحديث سحابياً.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleUpdateBillReviewStatus = async (id: string, documentStatus: string) => {
+    const target = incomingBills.find((bill) => bill.id === id);
+    if (!target) return;
+    if (documentStatus === 'verified' && !target.fileUrl) {
+      alert('أرفق نسخة من المستند قبل تأكيد مراجعته.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await updateIncomingBillReviewStatusToSheet(id, documentStatus);
+      setIncomingBills((current) => current.map((bill) => bill.id === id ? { ...bill, documentStatus } : bill));
+      alert('تم تحديث حالة مراجعة المستند.');
+    } catch (err) {
+      console.error(err);
+      alert(err instanceof Error ? err.message : 'تعذر تحديث مراجعة المستند.');
     } finally {
       setIsSubmitting(false);
     }
@@ -362,26 +376,9 @@ export default function SalesContractsPage() {
     setIsSubmitting(true);
     try {
       const fileUrl = await uploadFileToCloudinary(file);
-      const updated = invoices.map(inv => inv.id === id ? { ...inv, fileName: file.name, fileUrl } : inv);
-      setInvoices(updated);
-
-      const targetInv = updated.find(i => i.id === id);
-      if (targetInv) {
-        await saveInvoiceToSheet({
-          id: targetInv.id,
-          number: targetInv.id,
-          client: targetInv.client,
-          clientTaxNumber: targetInv.clientTaxNumber || '',
-          amount: targetInv.total || targetInv.amount,
-          status: targetInv.status,
-          dueDate: targetInv.dueDate,
-          isExternal: true,
-          fileUrl,
-          discount: targetInv.discount || 0,
-          items: JSON.stringify(targetInv.items)
-        });
-      }
-      alert(`تم رفع ملف الفاتورة الصادرة سحابياً بنجاح! 📎☁️`);
+      await updateInvoiceFileToSheet(id, fileUrl);
+      setInvoices((current) => current.map((inv) => inv.id === id ? { ...inv, fileName: file.name, fileUrl } : inv));
+      alert('تم ربط الملف بالفاتورة.');
     } catch (err) {
       console.error(err);
       alert("فشل رفع الملف للسحابة.");
@@ -394,25 +391,9 @@ export default function SalesContractsPage() {
     setIsSubmitting(true);
     try {
       const fileUrl = await uploadFileToCloudinary(file);
-      const updated = incomingBills.map(b => b.id === id ? { ...b, fileName: file.name, fileUrl } : b);
-      setIncomingBills(updated);
-
-      const targetBill = updated.find(b => b.id === id);
-      if (targetBill) {
-        await saveIncomingBillToSheet({
-          id: targetBill.id,
-          supplier: targetBill.supplier,
-          category: targetBill.category,
-          amount: targetBill.amount,
-          status: targetBill.status,
-          frequency: targetBill.frequency,
-          dueDate: targetBill.dueDate,
-          date: targetBill.date,
-          isTaxable: targetBill.isTaxable,
-          fileUrl
-        });
-      }
-      alert(`تم رفع ملف الالتزام سحابياً بنجاح! 📎☁️`);
+      await updateIncomingBillFileToSheet(id, fileUrl);
+      setIncomingBills((current) => current.map((bill) => bill.id === id ? { ...bill, fileName: file.name, fileUrl } : bill));
+      alert('تم ربط الملف بالمستند الوارد.');
     } catch (err) {
       console.error(err);
       alert("فشل رفع الملف للسحابة.");
@@ -500,60 +481,60 @@ export default function SalesContractsPage() {
   const handleSaveInvoiceModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newInvoice.clientName || newInvoice.items.length === 0) { alert("أدخل اسم العميل وبند واحد على الأقل."); return; }
+    if (newInvoice.items.some((item) => !item.serviceName.trim())) { alert('أدخل وصفًا لكل بند.'); return; }
     
     setIsSubmitting(true);
     try {
-      let fileUrl = '';
+      const previous: any = editingInvoiceId ? invoices.find((invoice) => invoice.id === editingInvoiceId) : null;
+      const savedResponse = await saveInvoiceToSheet({
+        ...(editingInvoiceId ? { id: editingInvoiceId } : {}),
+        client: newInvoice.clientName,
+        clientTaxNumber: newInvoice.clientTaxNumber,
+        amountBasis: newInvoice.amountBasis,
+        amount: invoiceTotals.totalIncludingVat,
+        status: previous?.status || 'قيد الانتظار',
+        dueDate: newInvoice.dueDate,
+        isExternal: true,
+        fileUrl: previous?.fileUrl || '',
+        discount: newInvoice.discount,
+        items: newInvoice.items
+      });
+      if (!savedResponse || typeof savedResponse !== 'object') throw new Error('لم يؤكد الخادم حفظ المسودة.');
+      const saved = savedResponse as Record<string, any>;
+      if (!saved.id) throw new Error('لم يؤكد الخادم حفظ المسودة.');
+      let fileUrl = String(saved.fileUrl || previous?.fileUrl || '');
       if (newInvoice.file) {
         fileUrl = await uploadFileToCloudinary(newInvoice.file);
+        await updateInvoiceFileToSheet(String(saved.id), fileUrl);
       }
-
-      const subTotal = calculateInvoiceSubtotal();
-      const vat = subTotal * 0.15;
-      const total = subTotal + vat;
-      const invoiceId = editingInvoiceId || `INV-2026-${Math.floor(100 + Math.random() * 900)}`;
-      
-      const created = { 
-        id: invoiceId, 
-        client: newInvoice.clientName, 
-        clientTaxNumber: newInvoice.clientTaxNumber, 
+      const created = {
+        ...saved,
+        id: String(saved.id),
+        number: String(saved.number || ''),
+        client: newInvoice.clientName,
+        clientTaxNumber: newInvoice.clientTaxNumber,
         items: newInvoice.items,
-        amount: subTotal, 
-        vat, 
-        total, 
+        amount: Number(saved.subtotalExcludingVat ?? invoiceTotals.subtotalExcludingVat),
+        vat: Number(saved.vatAmount ?? invoiceTotals.vatAmount),
+        total: Number(saved.totalIncludingVat ?? invoiceTotals.totalIncludingVat),
+        documentStatus: 'draft',
+        status: String(saved.status || 'قيد الانتظار'),
+        amountBasis: newInvoice.amountBasis,
         discount: newInvoice.discount,
-        status: newInvoice.status, 
-        dueDate: formatDate(newInvoice.dueDate), 
-        date: formatDate(new Date()),
-        fileName: newInvoice.file ? newInvoice.file.name : 'فاتورة_صادرة.pdf',
+        dueDate: formatDate(newInvoice.dueDate),
+        date: formatDate(saved.createdAt || new Date()),
         fileUrl,
-        isExternal: true 
+        fileName: newInvoice.file?.name || previous?.fileName || ''
       };
-      
-      if (editingInvoiceId) {
-        setInvoices(invoices.map(inv => inv.id === editingInvoiceId ? created : inv));
-        setEditingInvoiceId(null);
-      } else {
-        setInvoices([created, ...invoices]);
-      }
 
-      await saveInvoiceToSheet({
-        id: invoiceId,
-        number: invoiceId,
-        client: created.client,
-        clientTaxNumber: created.clientTaxNumber,
-        amount: total,
-        status: created.status,
-        dueDate: created.dueDate,
-        isExternal: true,
-        fileUrl,
-        discount: created.discount,
-        items: JSON.stringify(created.items)
-      });
+      setInvoices((current) => editingInvoiceId
+        ? current.map((invoice) => invoice.id === editingInvoiceId ? created : invoice)
+        : [created, ...current]);
+      setEditingInvoiceId(null);
 
       setIsInvoiceModalOpen(false);
-      setNewInvoice({ clientName: '', clientTaxNumber: '', status: 'تم الإرسال', dueDate: new Date().toISOString().split('T')[0], file: null, discount: 0, items: [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0 }] });
-      alert(`تم حفظ وتحديث الفاتورة سحابياً بنجاح! 💰☁️`);
+      setNewInvoice({ clientName: '', clientTaxNumber: '', status: 'قيد الانتظار', dueDate: new Date().toISOString().split('T')[0], file: null, discount: 0, amountBasis: 'exclusive', items: [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0, vatTreatment: 'unknown' }] });
+      alert('تم حفظ المسودة. لا تصبح معتمدة إلا بعد اختيار إجراء الاعتماد.');
     } catch (err) {
       console.error(err);
       alert("حدث خطأ أثناء الإصدار والحفظ.");
@@ -563,27 +544,61 @@ export default function SalesContractsPage() {
   };
 
   const handleEditInvoice = (inv: any) => {
+    if (inv.documentStatus !== 'draft') { alert('الفواتير المعتمدة والسجلات القديمة للعرض فقط.'); return; }
     setEditingInvoiceId(inv.id);
     setNewInvoice({
       clientName: inv.client,
       clientTaxNumber: inv.clientTaxNumber || '',
-      status: inv.status || 'تم الإرسال',
+      status: inv.status || 'قيد الانتظار',
       dueDate: inv.dueDate || new Date().toISOString().split('T')[0],
       file: null,
       discount: inv.discount || 0,
-      items: Array.isArray(inv.items) && inv.items.length > 0 ? inv.items : [{ serviceName: 'خدمة', quantity: 1, description: '', unitPrice: cleanPrice(inv.amount), discountPercent: 0 }]
+      amountBasis: inv.amountBasis === 'inclusive' ? 'inclusive' : 'exclusive',
+      items: Array.isArray(inv.items) && inv.items.length > 0 ? inv.items : [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0, vatTreatment: 'unknown' }]
     });
     setIsInvoiceModalOpen(true);
   };
 
+  const handleIssueInvoice = async (id: string) => {
+    const target = invoices.find((invoice) => invoice.id === id);
+    if (!target || target.documentStatus !== 'draft') return;
+    if (!confirm('سيتم اعتماد بيانات هذه الفاتورة وتثبيتها في السجل الداخلي. هذا الإجراء لا يرسلها إلى ZATCA. هل تريد المتابعة؟')) return;
+    setIsSubmitting(true);
+    try {
+      const issuedResponse = await issueInvoiceToSheet(id);
+      if (!issuedResponse || typeof issuedResponse !== 'object') throw new Error('لم يؤكد الخادم اعتماد الفاتورة.');
+      const issued = issuedResponse as Record<string, any>;
+      if (!issued.id || !issued.number) throw new Error('لم يؤكد الخادم اعتماد الفاتورة.');
+      setInvoices((current) => current.map((invoice) => invoice.id === id ? {
+        ...invoice,
+        ...issued,
+        id: String(issued.id),
+        number: String(issued.number),
+        documentStatus: 'issued',
+        items: typeof issued.items === 'string' ? JSON.parse(issued.items) : (issued.items || invoice.items),
+        amount: Number(issued.subtotalExcludingVat || 0),
+        vat: Number(issued.vatAmount || 0),
+        total: Number(issued.totalIncludingVat || 0)
+      } : invoice));
+      alert(`تم اعتماد الفاتورة داخليًا بالرقم ${issued.number}.`);
+    } catch (err) {
+      console.error(err);
+      alert(err instanceof Error ? err.message : 'تعذر اعتماد الفاتورة.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   // 💡 إضافة: أمر الحذف السحابي الحقيقي للفاتورة الصادرة
   const handleDeleteInvoice = async (id: string) => { 
-    if (confirm("هل أنت متأكد من حذف الفاتورة نهائياً من السحابة؟")) {
+    const target = invoices.find((invoice) => invoice.id === id);
+    if (target?.documentStatus !== 'draft') { alert('لا يمكن حذف فاتورة معتمدة أو سجل قديم.'); return; }
+    if (confirm("سيتم إلغاء المسودة وإخفاؤها مع الاحتفاظ بسجلها. هل تريد المتابعة؟")) {
       try {
         setIsSubmitting(true);
         await deleteInvoiceFromSheet(id);
         setInvoices(invoices.filter(i => i.id !== id)); 
-        alert("تم الحذف من السحابة بنجاح!");
+        alert("تم إلغاء المسودة.");
       } catch(e) { alert("حدث خطأ أثناء الحذف السحابي"); }
       finally { setIsSubmitting(false); }
     }
@@ -591,50 +606,64 @@ export default function SalesContractsPage() {
 
   const handleSaveBill = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newBill.supplier || !newBill.amount) { alert("أدخل اسم المورد والمبلغ."); return; }
+    if (!newBill.supplier || newBill.amount === '') { alert("أدخل اسم المورد والمبلغ الإجمالي كما يظهر في المستند."); return; }
+    if (newBill.vatAmount !== '' && parseMoney(newBill.vatAmount) > parseMoney(newBill.amount)) { alert('قيمة الضريبة لا يمكن أن تتجاوز الإجمالي المسجل.'); return; }
     
     setIsSubmitting(true);
     try {
+      const finalCategory = newBill.category === 'تصنيف مخصص (أكتبه بنفسك)...' ? (newBill.customCategory || 'أخرى') : newBill.category;
+      const billId = `BILL-${crypto.randomUUID()}`;
+      const savedResponse = await saveIncomingBillToSheet({
+        id: billId,
+        supplier: newBill.supplier,
+        supplierTaxNumber: newBill.supplierTaxNumber,
+        supplierInvoiceNumber: newBill.supplierInvoiceNumber,
+        invoiceDate: newBill.invoiceDate,
+        category: finalCategory,
+        amount: parseMoney(newBill.amount),
+        totalIncludingVat: parseMoney(newBill.amount),
+        vatAmount: newBill.vatAmount === '' ? '' : parseMoney(newBill.vatAmount),
+        vatTreatment: newBill.vatTreatment,
+        recoverablePercent: newBill.recoverablePercent === '' ? '' : parseMoney(newBill.recoverablePercent),
+        status: newBill.status,
+        frequency: newBill.frequency,
+        dueDate: newBill.dueDate,
+        date: newBill.invoiceDate
+      });
+      if (!savedResponse || typeof savedResponse !== 'object') throw new Error('لم يؤكد الخادم حفظ الفاتورة الواردة.');
+      const saved = savedResponse as Record<string, any>;
+      if (!saved.id) throw new Error('لم يؤكد الخادم حفظ الفاتورة الواردة.');
       let fileUrl = '';
       if (newBill.file) {
         fileUrl = await uploadFileToCloudinary(newBill.file);
+        await updateIncomingBillFileToSheet(String(saved.id), fileUrl);
       }
-
-      const finalCategory = newBill.category === 'تصنيف مخصص (أكتبه بنفسك)...' ? (newBill.customCategory || 'أخرى') : newBill.category;
-      const billId = `BILL-${Math.floor(100 + Math.random() * 900)}`;
-      
       const created = {
-        id: billId,
+        ...saved,
+        id: String(saved.id),
         supplier: newBill.supplier,
+        supplierTaxNumber: newBill.supplierTaxNumber,
+        supplierInvoiceNumber: newBill.supplierInvoiceNumber,
+        invoiceDate: formatDate(newBill.invoiceDate),
         category: finalCategory,
-        amount: Number(newBill.amount),
-        isTaxable: newBill.isTaxable,
-        fileName: newBill.file ? newBill.file.name : 'فاتورة_التزام.pdf',
+        amount: parseMoney(newBill.amount),
+        vatAmount: newBill.vatAmount === '' ? null : parseMoney(newBill.vatAmount),
+        vatTreatment: newBill.vatTreatment,
+        recoverablePercent: newBill.recoverablePercent === '' ? null : parseMoney(newBill.recoverablePercent),
+        recoverableVatAmount: saved.recoverableVatAmount === '' ? null : Number(saved.recoverableVatAmount),
+        documentStatus: 'received',
+        fileName: newBill.file?.name || '',
         fileUrl,
-        date: formatDate(new Date()),
+        date: formatDate(newBill.invoiceDate),
         dueDate: formatDate(newBill.dueDate),
         status: newBill.status,
         frequency: newBill.frequency
       };
-
-      setIncomingBills([created, ...incomingBills]);
-
-      await saveIncomingBillToSheet({
-        id: created.id,
-        supplier: created.supplier,
-        category: created.category,
-        amount: created.amount,
-        isTaxable: created.isTaxable,
-        status: created.status,
-        frequency: created.frequency,
-        dueDate: created.dueDate,
-        date: created.date,
-        fileUrl
-      });
+      setIncomingBills((current) => [created, ...current]);
 
       if (newBill.status === 'مسددة') {
         await saveExpenseToSheet({
-          id: `EXP-BILL-${billId}`,
+          id: `EXP-BILL-${created.id}`,
           description: created.supplier,
           category: created.category,
           amount: created.amount,
@@ -647,8 +676,8 @@ export default function SalesContractsPage() {
       }
 
       setIsBillModalOpen(false);
-      setNewBill({ supplier: '', category: 'إيجار المقر', customCategory: '', amount: 0, status: 'مسددة', frequency: 'شهري', isTaxable: true, dueDate: new Date().toISOString().split('T')[0], file: null });
-      alert("تم حفظ فاتورة الالتزام وترحيلها سحابياً بنجاح! 📊☁️");
+      setNewBill({ supplier: '', supplierTaxNumber: '', supplierInvoiceNumber: '', invoiceDate: new Date().toISOString().split('T')[0], category: 'إيجار المقر', customCategory: '', amount: '', vatAmount: '', vatTreatment: 'unknown', recoverablePercent: '', status: 'قيد الانتظار', frequency: 'سداد لمرة واحدة', dueDate: new Date().toISOString().split('T')[0], file: null });
+      alert('تم تسجيل الفاتورة الواردة دون استنتاج ضريبي من الإجمالي.');
     } catch (err) {
       console.error(err);
       alert("حدث خطأ أثناء الحفظ السحابي.");
@@ -659,33 +688,46 @@ export default function SalesContractsPage() {
 
   // 💡 إضافة: أمر الحذف السحابي الحقيقي للالتزامات والمصروفات المرتبطة
   const handleDeleteBill = async (id: string) => { 
-    if (confirm("هل أنت متأكد من حذف الالتزام (الوارد) نهائياً من السحابة والمصروفات؟")) {
+    if (confirm("سيتم أرشفة سجل الفاتورة الواردة والاحتفاظ به في السجل. هل تريد المتابعة؟")) {
       try {
         setIsSubmitting(true);
         await deleteIncomingBillFromSheet(id);
         setIncomingBills(incomingBills.filter(b => b.id !== id)); 
-        alert("تم الحذف من السحابة بنجاح!");
+        alert("تمت أرشفة السجل.");
       } catch(e) { alert("حدث خطأ أثناء الحذف السحابي"); }
       finally { setIsSubmitting(false); }
     }
   };
 
   const handleViewOrPrintPDF = (item: any) => {
-    if (item.fileUrl) { window.open(item.fileUrl, '_blank'); } 
-    else { alert(`المستند "${item.fileName || item.id}" محفوظ رقمياً في النظام.`); }
+    if (item.fileUrl && /^https:\/\//i.test(String(item.fileUrl))) { window.open(item.fileUrl, '_blank', 'noopener,noreferrer'); } 
+    else { alert(`لا يوجد ملف مرفق للمستند ${item.fileName || item.id}.`); }
   };
 
   const handlePrintDocument = (item: any, docType: 'quote' | 'invoice') => {
+    const isLegacy = item.documentStatus === 'legacy';
+    if (docType === 'invoice' && isLegacy) {
+      alert('بيانات الضريبة وحالة الإصدار لهذا السجل القديم غير معروفة. افتح المرفق الأصلي إن كان متاحاً.');
+      return;
+    }
+    const invoiceItems = Array.isArray(item.items) ? item.items as InvoiceLineItem[] : [];
+    const invoiceHasUnknownTreatment = docType === 'invoice' && invoiceItems.some((line) => !line.vatTreatment || line.vatTreatment === 'unknown');
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    const subTotal = Number(item.amount || 0);
-    const vatAmount = item.vat || (subTotal * 0.15);
-    const finalTotal = item.total || (subTotal + vatAmount);
+    const subTotal = invoiceHasUnknownTreatment || item.amount == null ? null : Number(item.amount);
+    const subTotalLabel = subTotal == null ? 'غير محدد' : subTotal.toLocaleString();
+    const printedInvoiceTotals = docType === 'invoice' && !invoiceHasUnknownTreatment
+      ? calculateInvoiceVat(invoiceItems, item.amountBasis === 'inclusive' ? 'inclusive' : 'exclusive', item.discount)
+      : null;
+    const vatAmount = invoiceHasUnknownTreatment ? null : (item.vat == null ? (docType === 'invoice' ? printedInvoiceTotals?.vatAmount ?? null : null) : Number(item.vat));
+    const finalTotal = invoiceHasUnknownTreatment ? null : (item.total == null ? (docType === 'invoice' ? printedInvoiceTotals?.totalIncludingVat ?? null : null) : Number(item.total));
+    const isDraftInvoice = docType === 'invoice' && item.documentStatus === 'draft';
+    const documentNumber = item.number || (isDraftInvoice ? '' : item.id);
 
     printWindow.document.write(`
       <html lang="ar" dir="rtl">
         <head>
-          <title>${item.id} - ${companyInfo.name}</title>
+          <title>${escapeHtml(documentNumber)} - ${escapeHtml(companyInfo.name)}</title>
           <style>
             body { font-family: 'Cairo', Tahoma, sans-serif; padding: 40px; color: #1e293b; background: #fff; }
             .header { text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 20px; margin-bottom: 25px; }
@@ -709,23 +751,23 @@ export default function SalesContractsPage() {
         <body>
           <div class="header">
             <img src="${noorcastLogoUrl}" alt="Noorcast Logo" class="logo-img" />
-            <div class="main-comp">${companyInfo.mainCompanyName || 'شركة النوركاست العالمية المحدودة'}</div>
-            <div class="sub-comp">السجل: ${companyInfo.crNumber} | الرقم الضريبي: ${companyInfo.vatNumber}</div>
+            <div class="main-comp">${escapeHtml(companyInfo.mainCompanyName || companyInfo.name || '')}</div>
+            <div class="sub-comp">${companyInfo.crNumber ? `السجل: ${escapeHtml(companyInfo.crNumber)}` : ''} ${companyInfo.vatNumber ? `| الرقم الضريبي: ${escapeHtml(companyInfo.vatNumber)}` : ''}</div>
           </div>
 
           <div class="doc-header-center">
-            <h3>${docType === 'invoice' ? 'فاتورة ضريبية' : 'عرض سعر'}</h3>
+            <h3>${docType === 'invoice' ? (isDraftInvoice ? 'مسودة فاتورة داخلية' : 'فاتورة داخلية') : 'عرض سعر'}</h3>
             <div class="doc-meta">
-              <strong>رقم المستند:</strong> ${item.id} &nbsp;|&nbsp; 
-              <strong>تاريخ الإصدار:</strong> ${formatDate(item.date)} 
-              ${item.dueDate ? `&nbsp;|&nbsp; <strong>تاريخ الاستحقاق:</strong> ${formatDate(item.dueDate)}` : ''}
-              <br/><strong>العنوان:</strong> ${companyInfo.city}
+              <strong>${isDraftInvoice ? 'حالة المستند:' : 'رقم المستند:'}</strong> ${isDraftInvoice ? 'مسودة غير مرقمة' : escapeHtml(documentNumber)} &nbsp;|&nbsp; 
+              <strong>تاريخ الإصدار:</strong> ${escapeHtml(formatDate(item.date))} 
+              ${item.dueDate ? `&nbsp;|&nbsp; <strong>تاريخ الاستحقاق:</strong> ${escapeHtml(formatDate(item.dueDate))}` : ''}
+              ${companyInfo.city ? `<br/><strong>العنوان:</strong> ${escapeHtml(companyInfo.city)}` : ''}
             </div>
           </div>
 
           <div class="box">
-            <strong>موجّه إلى العميل / الجهة:</strong> ${item.client}<br/>
-            ${item.clientTaxNumber ? `<strong>الرقم الضريبي للعميل:</strong> ${item.clientTaxNumber}<br/>` : ''}
+            <strong>موجّه إلى العميل / الجهة:</strong> ${escapeHtml(item.client)}<br/>
+            ${item.clientTaxNumber ? `<strong>الرقم الضريبي للعميل:</strong> ${escapeHtml(item.clientTaxNumber)}<br/>` : ''}
           </div>
 
           <table>
@@ -737,7 +779,7 @@ export default function SalesContractsPage() {
                 <th>الكمية</th>
                 <th>السعر</th>
                 <th>الخصم (%)</th>
-                <th>الإجمالي</th>
+                <th>القيمة المسجلة</th>
               </tr>
             </thead>
             <tbody>
@@ -745,15 +787,16 @@ export default function SalesContractsPage() {
                 const itemTot = cleanPrice(it.quantity) * cleanPrice(it.unitPrice);
                 const discVal = itemTot * (cleanPrice(it.discountPercent) / 100);
                 const finalItemTot = Math.max(0, itemTot - discVal);
+                const calculatedLineTotal = printedInvoiceTotals?.lines[i]?.totalIncludingVat;
                 return `
                   <tr>
                     <td>${i + 1}</td>
-                    <td><strong>${it.serviceName}</strong></td>
-                    <td>${it.description || '-'}</td>
-                    <td>${it.quantity}</td>
+                    <td><strong>${escapeHtml(it.serviceName)}</strong></td>
+                    <td>${escapeHtml(it.description || '-')}</td>
+                    <td>${escapeHtml(it.quantity)}</td>
                     <td>${cleanPrice(it.unitPrice).toLocaleString()} ر.س</td>
                     <td>${cleanPrice(it.discountPercent)}%</td>
-                    <td>${finalItemTot.toLocaleString()} ر.س</td>
+                    <td>${Number(it.totalIncludingVat ?? calculatedLineTotal ?? finalItemTot).toLocaleString()} ر.س</td>
                   </tr>
                 `;
               }).join('') : `
@@ -762,9 +805,9 @@ export default function SalesContractsPage() {
                   <td>خدمة</td>
                   <td>-</td>
                   <td>1</td>
-                  <td>${subTotal.toLocaleString()} ر.س</td>
+                  <td>${subTotalLabel} ر.س</td>
                   <td>0%</td>
-                  <td>${subTotal.toLocaleString()} ر.س</td>
+                  <td>${subTotalLabel} ر.س</td>
                 </tr>
               `}
             </tbody>
@@ -772,29 +815,30 @@ export default function SalesContractsPage() {
 
           <div class="total-section">
             ${item.discount ? `<p>نسبة الخصم الإضافي: ${item.discount}%</p>` : ''}
-            <p>المبلغ غير شامل الضريبة: ${subTotal.toLocaleString()} ر.س</p>
-            <p>ضريبة القيمة المضافة (15%): ${vatAmount.toLocaleString()} ر.س</p>
-            <p style="color: #2563eb; font-size: 1.2rem;">الإجمالي النهائي شامل الضريبة: ${finalTotal.toLocaleString()} ر.س</p>
+            ${invoiceHasUnknownTreatment ? '<p>المعاملة الضريبية غير مكتملة؛ لا يمكن حساب الإجمالي الضريبي لهذه المسودة.</p>' : ''}
+            ${subTotal != null ? `<p>المبلغ قبل الضريبة: ${subTotal.toLocaleString()} ر.س</p>` : ''}
+            ${vatAmount != null ? `<p>ضريبة القيمة المضافة (النسبة النظامية المطبقة حسب بنود المستند): ${vatAmount.toLocaleString()} ر.س</p>` : '<p>بيانات الضريبة غير متاحة لهذا السجل القديم.</p>'}
+            ${finalTotal != null ? `<p style="color: #2563eb; font-size: 1.2rem;">الإجمالي المسجل: ${finalTotal.toLocaleString()} ر.س</p>` : ''}
           </div>
 
           ${companyInfo.bankIban ? `
             <div class="bank-box">
               <h4>🏦 بيانات التحويل والحساب البنكي المعتمد:</h4>
-              <strong>اسم البنك:</strong> ${companyInfo.bankName || '-'}<br/>
-              <strong>اسم الحساب:</strong> ${companyInfo.bankAccountName || '-'}<br/>
-              <strong>رقم الآيبان (IBAN):</strong> <span style="direction: ltr; display: inline-block; font-weight: bold;">${companyInfo.bankIban}</span>
+              <strong>اسم البنك:</strong> ${escapeHtml(companyInfo.bankName || '-')}<br/>
+              <strong>اسم الحساب:</strong> ${escapeHtml(companyInfo.bankAccountName || '-')}<br/>
+              <strong>رقم الآيبان (IBAN):</strong> <span style="direction: ltr; display: inline-block; font-weight: bold;">${escapeHtml(companyInfo.bankIban)}</span>
             </div>
           ` : ''}
 
           ${item.terms ? `
             <div class="terms-box">
               <strong>الشروط والأحكام:</strong><br/>
-              ${item.terms}
+              ${escapeHtml(item.terms)}
             </div>
           ` : ''}
 
           <div class="footer">
-            <p>هذا المستند صادر إلكترونياً من نظام نوركاست الإداري ويعتبر معتمداً رسمياً وفق لوائح وأنظمة المملكة العربية السعودية.</p>
+            <p>${docType === 'invoice' ? 'مستند داخلي. هذا النظام غير متصل بمنظومة فاتورة لدى ZATCA، ولا يثبت هذا المستند الامتثال أو الاعتماد الرسمي.' : 'عرض سعر صادر من النظام الإداري، ولا يعد فاتورة ضريبية.'}</p>
           </div>
           <script>window.print();</script>
         </body>
@@ -828,10 +872,10 @@ export default function SalesContractsPage() {
       <div style={{ textAlign: 'center', marginBottom: '30px', borderBottom: '1px solid #334155', paddingBottom: '18px' }}>
         <img src={noorcastLogoUrl} alt="Noorcast Logo" style={{ height: '45px', objectFit: 'contain', marginBottom: '8px' }} />
         <div style={{ fontSize: '1.35rem', fontWeight: 'bold', color: '#38bdf8', letterSpacing: '0.5px' }}>
-          {companyInfo.mainCompanyName || 'شركة النوركاست العالمية المحدودة'}
+          {companyInfo.mainCompanyName || companyInfo.name || 'بيانات الشركة غير مكتملة'}
         </div>
         <div style={{ fontSize: '0.95rem', color: '#94a3b8', marginTop: '4px' }}>
-          السجل التجاري: {companyInfo.crNumber} | الرقم الضريبي: {companyInfo.vatNumber}
+          {companyInfo.crNumber && `السجل التجاري: ${companyInfo.crNumber}`} {companyInfo.vatNumber && `| الرقم الضريبي: ${companyInfo.vatNumber}`}
         </div>
       </div>
 
@@ -858,13 +902,13 @@ export default function SalesContractsPage() {
           <button onClick={loadCloudDocuments} style={secondaryBtn} disabled={loadingCloud}>
             <FiRefreshCw /> {loadingCloud ? 'جاري المزامنة...' : 'مزامنة المستندات سحابياً 🔄'}
           </button>
-          <button onClick={() => setIsEditingProfile(!isEditingProfile)} style={secondaryBtn}>
+          {canManageCompanyProfile && <button onClick={() => setIsEditingProfile(!isEditingProfile)} style={secondaryBtn}>
             <FiSettings /> {isEditingProfile ? 'إغلاق إعدادات الشركة' : 'إعدادات الشركة والبنوك ⚙️'}
-          </button>
+          </button>}
         </div>
       </div>
 
-      {isEditingProfile && (
+      {isEditingProfile && canManageCompanyProfile && (
         <div style={{ background: '#1e293b', padding: '24px', borderRadius: '14px', border: '1px solid #3b82f6', marginBottom: '25px', boxSizing: 'border-box' }}>
           <h3 style={{ marginTop: 0, color: '#38bdf8', fontSize: '1.1rem' }}>⚙️ إعدادات بيانات المنشأة والحسابات البنكية</h3>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '15px', boxSizing: 'border-box' }}>
@@ -878,11 +922,11 @@ export default function SalesContractsPage() {
             </div>
             <div>
               <label style={labelStyle}>رقم السجل التجاري (C.R):</label>
-              <input style={inputStyleWithPlaceholder} placeholder="مثل: 1010000000" value={companyInfo.crNumber} onChange={e => setCompanyInfo({...companyInfo, crNumber: e.target.value})} />
+              <input style={inputStyleWithPlaceholder} placeholder="أدخل الرقم المسجل للشركة" value={companyInfo.crNumber} onChange={e => setCompanyInfo({...companyInfo, crNumber: e.target.value})} />
             </div>
             <div>
               <label style={labelStyle}>الرقم الضريبي (VAT Number):</label>
-              <input style={inputStyleWithPlaceholder} placeholder="مثل: 300000000000003" value={companyInfo.vatNumber} onChange={e => setCompanyInfo({...companyInfo, vatNumber: e.target.value})} />
+              <input style={inputStyleWithPlaceholder} placeholder="أدخل الرقم المسجل لدى هيئة الزكاة والضريبة" value={companyInfo.vatNumber} onChange={e => setCompanyInfo({...companyInfo, vatNumber: e.target.value})} />
             </div>
             <div>
               <label style={labelStyle}>المدينة:</label>
@@ -898,7 +942,7 @@ export default function SalesContractsPage() {
             </div>
             <div style={{ gridColumn: 'span 2' }}>
               <label style={labelStyle}>رقم الآيبان (IBAN):</label>
-              <input style={inputStyleWithPlaceholder} placeholder="مثل: SA0380000000108010000003" value={companyInfo.bankIban || ''} onChange={e => setCompanyInfo({...companyInfo, bankIban: e.target.value})} />
+              <input style={inputStyleWithPlaceholder} placeholder="أدخل رقم الآيبان من مصدره البنكي" value={companyInfo.bankIban || ''} onChange={e => setCompanyInfo({...companyInfo, bankIban: e.target.value})} />
             </div>
           </div>
           <div style={{ marginTop: '15px', textAlign: 'left' }}>
@@ -907,7 +951,7 @@ export default function SalesContractsPage() {
               setIsSubmitting(true);
               try {
                 await saveCompanyProfileToSheet(companyInfo);
-                localStorage.setItem('noorcast_company_profile', JSON.stringify(companyInfo));
+                sessionStorage.setItem('noorcast_company_profile', JSON.stringify(companyInfo));
                 setIsEditingProfile(false); 
                 alert("تم حفظ وتحديث بيانات الشركة سحابياً لجميع الأجهزة! ✅☁️");
               } catch(e) {
@@ -928,7 +972,7 @@ export default function SalesContractsPage() {
 
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
           {activeTab === 'quotes' && <button onClick={() => { setEditingQuoteId(null); setNewQuote({ clientName: '', clientTaxNumber: '', terms: 'صالح لمدة 15 يوماً.', discount: 0, items: [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0 }] }); setIsQuoteModalOpen(true); }} style={primaryBtn}><FiPlus /> إنشاء عرض سعر تفصيلي ➕</button>}
-          {activeTab === 'invoices' && <button onClick={() => { setEditingInvoiceId(null); setNewInvoice({ clientName: '', clientTaxNumber: '', status: 'تم الإرسال', dueDate: new Date().toISOString().split('T')[0], file: null, discount: 0, items: [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0 }] }); setIsInvoiceModalOpen(true); }} style={primaryBtn}><FiPlus /> إصدار فاتورة ضريبية تفصيلية 💰</button>}
+          {activeTab === 'invoices' && <button onClick={() => { setEditingInvoiceId(null); setNewInvoice({ clientName: '', clientTaxNumber: '', status: 'قيد الانتظار', dueDate: new Date().toISOString().split('T')[0], file: null, discount: 0, amountBasis: 'exclusive', items: [{ serviceName: '', quantity: 1, description: '', unitPrice: 0, discountPercent: 0, vatTreatment: 'unknown' }] }); setIsInvoiceModalOpen(true); }} style={primaryBtn}><FiPlus /> إنشاء مسودة فاتورة 💰</button>}
           {activeTab === 'incoming_bills' && <button onClick={() => setIsBillModalOpen(true)} style={primaryBtn}><FiPlus /> إضافة فاتورة التزام (وارد) 🧾</button>}
           <button onClick={() => exportToCSV(activeTab === 'quotes' ? quotes : activeTab === 'invoices' ? invoices : incomingBills, 'Report')} style={secondaryBtn}>
             <FiDownload /> تحميل (CSV) 📊
@@ -974,7 +1018,7 @@ export default function SalesContractsPage() {
                 </div>
 
                 {newQuote.items.map((item, index) => (
-                  <div key={index} style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', marginBottom: '10px', display: 'grid', gridTemplateColumns: '2fr 2.5fr 0.8fr 1.2fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                <div key={index} style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', marginBottom: '10px', display: 'grid', gridTemplateColumns: '2fr 2.5fr 0.8fr 1.2fr 1fr auto', gap: '8px', alignItems: 'center' }}>
                     <div>
                       <label style={{ fontSize: '0.75rem', color: '#64748b' }}>الخدمة</label>
                       <input style={{ ...inputStyle, margin: 0, padding: '8px' }} placeholder="اسم الخدمة" value={item.serviceName} onChange={e => handleQuoteItemChange(index, 'serviceName', e.target.value)} required />
@@ -1061,7 +1105,7 @@ export default function SalesContractsPage() {
                 </div>
 
                 {newInvoice.items.map((item, index) => (
-                  <div key={index} style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', marginBottom: '10px', display: 'grid', gridTemplateColumns: '2fr 2.5fr 0.8fr 1.2fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                  <div key={index} style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', marginBottom: '10px', display: 'grid', gridTemplateColumns: '2fr 2fr 0.7fr 1fr 0.8fr 1.5fr auto', gap: '8px', alignItems: 'center' }}>
                     <div>
                       <label style={{ fontSize: '0.75rem', color: '#64748b' }}>الخدمة</label>
                       <input style={{ ...inputStyle, margin: 0, padding: '8px' }} placeholder="اسم الخدمة" value={item.serviceName} onChange={e => handleInvoiceItemChange(index, 'serviceName', e.target.value)} required />
@@ -1083,6 +1127,16 @@ export default function SalesContractsPage() {
                       <input type="number" min="0" max="100" style={{ ...inputStyle, margin: 0, padding: '8px' }} value={item.discountPercent} onChange={e => handleInvoiceItemChange(index, 'discountPercent', e.target.value)} />
                     </div>
                     <div>
+                      <label style={{ fontSize: '0.75rem', color: '#64748b' }}>المعاملة الضريبية</label>
+                      <select style={{ ...inputStyle, margin: 0, padding: '8px' }} value={item.vatTreatment || 'unknown'} onChange={e => handleInvoiceItemChange(index, 'vatTreatment', e.target.value as VatTreatment)} required>
+                        <option value="unknown">حدد المعاملة</option>
+                        <option value="standard">النسبة الأساسية ({SAUDI_STANDARD_VAT_RATE}%)</option>
+                        <option value="zero_rated">نسبة صفرية</option>
+                        <option value="exempt">معفى</option>
+                        <option value="out_of_scope">خارج النطاق</option>
+                      </select>
+                    </div>
+                    <div>
                       {newInvoice.items.length > 1 && (
                         <button type="button" onClick={() => handleRemoveInvoiceItem(index)} style={{ background: '#ef4444', color: 'white', border: 'none', borderRadius: '6px', padding: '8px', cursor: 'pointer', marginTop: '16px' }} title="حذف البند">
                           <FiTrash2 size={16} />
@@ -1093,38 +1147,37 @@ export default function SalesContractsPage() {
                 ))}
               </div>
 
-              <div style={{ background: '#f1f5f9', padding: '12px 15px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <div style={{ background: '#f1f5f9', padding: '12px 15px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '12px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#1e293b' }}>نسبة الخصم الإضافي على الفاتورة (%):</label>
                   <input type="number" min="0" max="100" style={{ width: '70px', padding: '6px', borderRadius: '6px', border: '1px solid #cbd5e1' }} value={newInvoice.discount} onChange={e => setNewInvoice({...newInvoice, discount: cleanPrice(e.target.value)})} />
                 </div>
-                <div>
-                  <span style={{ fontWeight: 'bold', color: '#1e293b', marginLeft: '10px' }}>الإجمالي الكلي (شامل الضريبة 15%):</span>
-                  <span style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#16a34a' }}>{(calculateInvoiceSubtotal() * 1.15).toLocaleString()} ر.س</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#1e293b' }}>أساس السعر:</label>
+                  <select style={{ ...inputStyle, width: '180px', margin: 0 }} value={newInvoice.amountBasis} onChange={e => setNewInvoice({ ...newInvoice, amountBasis: e.target.value as 'exclusive' | 'inclusive' })}>
+                    <option value="exclusive">غير شامل الضريبة</option>
+                    <option value="inclusive">شامل الضريبة</option>
+                  </select>
+                </div>
+                <div style={{ color: '#1e293b', fontWeight: 'bold' }}>
+                  <div>الإجمالي قبل الضريبة: {invoiceTotals.subtotalExcludingVat.toLocaleString()} ر.س</div>
+                  {invoiceHasUnknownTreatment
+                    ? <div style={{ color: '#b45309', fontSize: '0.85rem' }}>حدد المعاملة الضريبية لكل بند لحساب الضريبة والإجمالي.</div>
+                    : <><div>ضريبة القيمة المضافة: {invoiceTotals.vatAmount.toLocaleString()} ر.س</div><div style={{ color: '#16a34a', fontSize: '1.15rem' }}>الإجمالي: {invoiceTotals.totalIncludingVat.toLocaleString()} ر.س</div></>}
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
-                <div>
-                  <label style={labelStyle}>تاريخ الاستحقاق:</label>
-                  <input type="date" style={inputStyle} value={newInvoice.dueDate} onChange={e => setNewInvoice({...newInvoice, dueDate: e.target.value})} required />
-                </div>
-                <div>
-                  <label style={labelStyle}>حالة السداد:</label>
-                  <select style={inputStyle} value={newInvoice.status} onChange={e => setNewInvoice({...newInvoice, status: e.target.value})}>
-                    <option value="مسودة">مسودة</option>
-                    <option value="تم الإرسال">تم الإرسال</option>
-                    <option value="تم سداد المقدم">تم سداد المقدم (50%)</option>
-                    <option value="تم سداد الفاتورة كاملة">تم سداد الفاتورة كاملة (100%)</option>
-                  </select>
-                </div>
+              <div style={{ marginBottom: '12px' }}>
+                <label style={labelStyle}>تاريخ الاستحقاق:</label>
+                <input type="date" style={inputStyle} value={newInvoice.dueDate} onChange={e => setNewInvoice({...newInvoice, dueDate: e.target.value})} required />
               </div>
               
-              <label style={labelStyle}>إرفاق ملف الفاتورة / إيصال السداد (PDF):</label>
+              <p style={{ color: '#92400e', background: '#fffbeb', padding: '10px', borderRadius: '8px', fontSize: '0.85rem' }}>يتم حفظ المستند كمسودة داخلية. اعتماد المسودة هنا لا يرسلها إلى ZATCA ولا يثبت الامتثال لمتطلباتها.</p>
+              <label style={labelStyle}>إرفاق ملف المسودة (PDF):</label>
               <input type="file" accept=".pdf" style={{ marginBottom: '15px' }} onChange={(e: any) => setNewInvoice({...newInvoice, file: e.target.files[0]})} />
 
               <div style={{ display: 'flex', gap: '10px', marginTop: '15px', justifyContent: 'flex-end' }}>
-                <button type="submit" style={primaryBtn} disabled={isSubmitting}>{isSubmitting ? 'جاري الإصدار والحفظ...' : (editingInvoiceId ? 'تحديث الفاتورة سحابياً 🔄' : 'إصدار سحابياً 🖨️')}</button>
+                <button type="submit" style={primaryBtn} disabled={isSubmitting}>{isSubmitting ? 'جاري حفظ المسودة...' : (editingInvoiceId ? 'حفظ تعديلات المسودة' : 'حفظ كمسودة')}</button>
                 <button type="button" onClick={() => setIsInvoiceModalOpen(false)} style={cancelBtn} disabled={isSubmitting}>إلغاء ❌</button>
               </div>
             </form>
@@ -1138,6 +1191,15 @@ export default function SalesContractsPage() {
             <h3 style={{ marginTop: 0, color: '#1e293b', fontWeight: 'bold' }}>🧾 إضافة فاتورة التزام (وارد / مصروف)</h3>
             <label style={labelStyle}>اسم المورد:</label>
             <input placeholder="مثل: شركة الكهرباء أو اسم المستقل" style={inputStyle} value={newBill.supplier} onChange={e => setNewBill({...newBill, supplier: e.target.value})} required />
+
+            <label style={labelStyle}>الرقم الضريبي للمورد (إن وجد):</label>
+            <input style={inputStyle} value={newBill.supplierTaxNumber} onChange={e => setNewBill({ ...newBill, supplierTaxNumber: e.target.value })} />
+
+            <label style={labelStyle}>رقم فاتورة المورد:</label>
+            <input style={inputStyle} value={newBill.supplierInvoiceNumber} onChange={e => setNewBill({ ...newBill, supplierInvoiceNumber: e.target.value })} />
+
+            <label style={labelStyle}>تاريخ فاتورة المورد:</label>
+            <input type="date" style={inputStyle} value={newBill.invoiceDate} onChange={e => setNewBill({ ...newBill, invoiceDate: e.target.value })} required />
             
             <label style={labelStyle}>التصنيف المالي:</label>
             <select style={inputStyle} value={newBill.category} onChange={e => setNewBill({...newBill, category: e.target.value})}>
@@ -1156,8 +1218,23 @@ export default function SalesContractsPage() {
               </>
             )}
 
-            <label style={labelStyle}>المبلغ (ر.س):</label>
-            <input type="number" style={inputStyle} value={newBill.amount} onChange={e => setNewBill({...newBill, amount: Number(e.target.value)})} required />
+            <label style={labelStyle}>الإجمالي كما يظهر في فاتورة المورد (ر.س):</label>
+            <input type="number" min="0" step="0.01" style={inputStyle} value={newBill.amount} onChange={e => setNewBill({...newBill, amount: e.target.value})} required />
+
+            <label style={labelStyle}>ضريبة القيمة المضافة كما تظهر في المستند (اتركها فارغة إن لم تكن معروفة):</label>
+            <input type="number" min="0" step="0.01" style={inputStyle} value={newBill.vatAmount} onChange={e => setNewBill({ ...newBill, vatAmount: e.target.value })} />
+
+            <label style={labelStyle}>المعاملة الضريبية الواردة:</label>
+            <select style={inputStyle} value={newBill.vatTreatment} onChange={e => setNewBill({ ...newBill, vatTreatment: e.target.value as VatTreatment })}>
+              <option value="unknown">غير معروفة / تحتاج مراجعة</option>
+              <option value="standard">النسبة الأساسية</option>
+              <option value="zero_rated">نسبة صفرية</option>
+              <option value="exempt">معفى</option>
+              <option value="out_of_scope">خارج النطاق</option>
+            </select>
+
+            <label style={labelStyle}>نسبة الضريبة القابلة للاسترداد حسب المراجعة (اختياري):</label>
+            <input type="number" min="0" max="100" step="0.01" style={inputStyle} value={newBill.recoverablePercent} onChange={e => setNewBill({ ...newBill, recoverablePercent: e.target.value })} />
             
             <label style={labelStyle}>تاريخ الاستحقاق:</label>
             <input type="date" style={inputStyle} value={newBill.dueDate} onChange={e => setNewBill({...newBill, dueDate: e.target.value})} required />
@@ -1171,15 +1248,9 @@ export default function SalesContractsPage() {
               <option value="سداد لمرة واحدة">سداد لمرة واحدة ⚡</option>
             </select>
 
-            <label style={labelStyle}>حالة الضريبة للقيمة المضافة:</label>
-            <select style={inputStyle} value={newBill.isTaxable ? 'true' : 'false'} onChange={e => setNewBill({...newBill, isTaxable: e.target.value === 'true'})}>
-              <option value="true">خاضع للضريبة (15% استردادية)</option>
-              <option value="false">غير خاضع للضريبة (غير مستردة)</option>
-            </select>
-
             <label style={labelStyle}>حالة السداد:</label>
             <select style={inputStyle} value={newBill.status} onChange={e => setNewBill({...newBill, status: e.target.value})}>
-              <option value="مسددة">مسددة (رفع للسحابة)</option>
+              <option value="مسددة">مسددة</option>
               <option value="قيد الانتظار">قيد الانتظار (معلقة)</option>
             </select>
             
@@ -1187,7 +1258,7 @@ export default function SalesContractsPage() {
             <input type="file" accept=".pdf" style={{ marginBottom: '15px' }} onChange={(e: any) => setNewBill({...newBill, file: e.target.files[0]})} />
             
             <div style={{ display: 'flex', gap: '10px', marginTop: '15px', justifyContent: 'flex-end' }}>
-              <button type="submit" style={primaryBtn} disabled={isSubmitting}>{isSubmitting ? 'جاري الحفظ والترحيل...' : 'حفظ وترحيل سحابياً 📊'}</button>
+              <button type="submit" style={primaryBtn} disabled={isSubmitting}>{isSubmitting ? 'جاري الحفظ...' : 'تسجيل الفاتورة الواردة'}</button>
               <button type="button" onClick={() => setIsBillModalOpen(false)} style={cancelBtn} disabled={isSubmitting}>إلغاء ❌</button>
             </div>
           </form>
@@ -1250,27 +1321,28 @@ export default function SalesContractsPage() {
               <table style={{ width: '100%', borderCollapse: 'collapse', color: 'white', fontSize: '0.9rem', minWidth: '900px' }}>
                 <thead>
                   <tr style={{ background: '#0f172a', borderBottom: '1px solid #334155', color: '#94a3b8' }}>
-                    {['رقم الفاتورة', 'العميل', 'المبلغ الإجمالي', 'تاريخ الاستحقاق', 'حالة السداد', 'ملف PDF', 'الإجراءات'].map(h => <th key={h} style={thStyle}>{h}</th>)}
+                    {['رقم المستند', 'العميل', 'الإجمالي المسجل', 'تاريخ الاستحقاق', 'حالة المستند / السداد', 'ملف PDF', 'الإجراءات'].map(h => <th key={h} style={thStyle}>{h}</th>)}
                   </tr>
                 </thead>
                 <tbody>
                   {filteredInvoices.map((inv: any, idx: number) => (
                     <tr key={idx} style={{ borderBottom: '1px solid #334155', background: idx % 2 === 0 ? '#1e293b' : '#1a2638' }}>
-                      <td style={{ ...tdStyle, color: '#38bdf8', fontWeight: 'bold', whiteSpace: 'nowrap' }}>{inv.id}</td>
+                      <td style={{ ...tdStyle, color: '#38bdf8', fontWeight: 'bold', whiteSpace: 'nowrap' }}>{inv.documentStatus === 'draft' ? 'مسودة' : (inv.number || inv.id)}<div style={{ color: '#94a3b8', fontSize: '0.72rem', marginTop: '4px' }}>{inv.documentStatus === 'issued' ? 'معتمدة داخلياً' : inv.documentStatus === 'draft' ? 'مسودة' : 'سجل قديم · الحالة غير معروفة'}</div></td>
                       <td style={{ ...tdStyle, fontWeight: 'bold' }}>{inv.client}</td>
-                      <td style={{ ...tdStyle, color: '#4ade80', fontWeight: 'bold', whiteSpace: 'nowrap' }}>{Number(inv.total || (inv.amount * 1.15)).toLocaleString()} ر.س</td>
+                      <td style={{ ...tdStyle, color: '#4ade80', fontWeight: 'bold', whiteSpace: 'nowrap' }}>{inv.total == null ? 'غير محدد' : `${Number(inv.total).toLocaleString()} ر.س`}</td>
                       <td style={{ ...tdStyle, color: '#f59e0b', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>{formatDate(inv.dueDate)}</td>
                       <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
                         <select 
                           value={inv.status} 
                           onChange={(e) => handleUpdateInvoiceStatus(inv.id, e.target.value)}
-                          disabled={isSubmitting}
+                          disabled={isSubmitting || inv.documentStatus !== 'issued'}
                           style={{ padding: '6px 10px', borderRadius: '6px', background: inv.status.includes('كاملة') || inv.status === 'تم التنفيذ' ? '#065f46' : inv.status.includes('مقدم') ? '#b45309' : '#334155', color: 'white', border: 'none', fontWeight: 'bold', fontSize: '0.8rem', cursor: 'pointer', outline: 'none' }}
                         >
-                          <option value="مسودة">مسودة</option>
-                          <option value="تم الإرسال">تم الإرسال</option>
+                          {inv.status && !['قيد الانتظار', 'تم سداد المقدم', 'تم سداد الفاتورة كاملة', 'تم التنفيذ'].includes(inv.status) && <option value={inv.status}>{inv.status} · قديمة</option>}
+                          <option value="قيد الانتظار">قيد الانتظار</option>
                           <option value="تم سداد المقدم">مقدم 50%</option>
                           <option value="تم سداد الفاتورة كاملة">مسددة كاملة</option>
+                          <option value="تم التنفيذ">تم التنفيذ</option>
                         </select>
                       </td>
                       <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
@@ -1289,8 +1361,9 @@ export default function SalesContractsPage() {
                       <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                           <button onClick={() => handlePrintDocument(inv, 'invoice')} style={actionBtn}>طباعة</button>
-                          <button onClick={() => handleEditInvoice(inv)} style={iconEditBtn} title="تعديل"><FiEdit2 /></button>
-                          <button onClick={() => handleDeleteInvoice(inv.id)} style={iconDeleteBtn} title="حذف"><FiTrash2 /></button>
+                          {inv.documentStatus === 'draft' && <button onClick={() => handleIssueInvoice(inv.id)} style={actionBtn} disabled={isSubmitting}>اعتماد داخلي</button>}
+                          {inv.documentStatus === 'draft' && <button onClick={() => handleEditInvoice(inv)} style={iconEditBtn} title="تعديل المسودة"><FiEdit2 /></button>}
+                          {inv.documentStatus === 'draft' && <button onClick={() => handleDeleteInvoice(inv.id)} style={iconDeleteBtn} title="إلغاء المسودة"><FiTrash2 /></button>}
                         </div>
                       </td>
                     </tr>
@@ -1303,8 +1376,8 @@ export default function SalesContractsPage() {
               {filteredInvoices.map((inv: any, idx: number) => (
                 <div key={idx} style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '8px', color: 'white' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#38bdf8', fontWeight: 'bold' }}>{inv.id}</span>
-                    <span style={{ color: '#4ade80', fontWeight: 'bold' }}>{Number(inv.total || (inv.amount * 1.15)).toLocaleString()} ر.س</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 'bold' }}>{inv.documentStatus === 'draft' ? 'مسودة' : (inv.number || inv.id)}</span>
+                    <span style={{ color: '#4ade80', fontWeight: 'bold' }}>{inv.total == null ? 'غير محدد' : `${Number(inv.total).toLocaleString()} ر.س`}</span>
                   </div>
                   <div style={{ fontWeight: 'bold', fontSize: '1.05rem', color: '#f8fafc' }}>{inv.client}</div>
                   
@@ -1312,19 +1385,21 @@ export default function SalesContractsPage() {
                     <select 
                       value={inv.status} 
                       onChange={(e) => handleUpdateInvoiceStatus(inv.id, e.target.value)}
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || inv.documentStatus !== 'issued'}
                       style={{ padding: '6px 10px', borderRadius: '6px', background: inv.status.includes('كاملة') || inv.status === 'تم التنفيذ' ? '#065f46' : '#334155', color: 'white', border: 'none', fontWeight: 'bold', fontSize: '0.8rem', outline: 'none' }}
                     >
-                      <option value="مسودة">مسودة</option>
-                      <option value="تم الإرسال">تم الإرسال</option>
+                      {inv.status && !['قيد الانتظار', 'تم سداد المقدم', 'تم سداد الفاتورة كاملة', 'تم التنفيذ'].includes(inv.status) && <option value={inv.status}>{inv.status} · قديمة</option>}
+                      <option value="قيد الانتظار">قيد الانتظار</option>
                       <option value="تم سداد المقدم">مقدم 50%</option>
                       <option value="تم سداد الفاتورة كاملة">مسددة كاملة</option>
+                      <option value="تم التنفيذ">تم التنفيذ</option>
                     </select>
 
                     <div style={{ display: 'flex', gap: '6px' }}>
                       <button onClick={() => handlePrintDocument(inv, 'invoice')} style={actionBtn}>طباعة</button>
-                      <button onClick={() => handleEditInvoice(inv)} style={iconEditBtn}><FiEdit2 /></button>
-                      <button onClick={() => handleDeleteInvoice(inv.id)} style={iconDeleteBtn}><FiTrash2 /></button>
+                      {inv.documentStatus === 'draft' && <button onClick={() => handleIssueInvoice(inv.id)} style={actionBtn} disabled={isSubmitting}>اعتماد</button>}
+                      {inv.documentStatus === 'draft' && <button onClick={() => handleEditInvoice(inv)} style={iconEditBtn}><FiEdit2 /></button>}
+                      {inv.documentStatus === 'draft' && <button onClick={() => handleDeleteInvoice(inv.id)} style={iconDeleteBtn}><FiTrash2 /></button>}
                     </div>
                   </div>
                 </div>
@@ -1336,10 +1411,10 @@ export default function SalesContractsPage() {
         {activeTab === 'incoming_bills' && (
           <div>
             <div className="desktop-table-view" style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', color: 'white', fontSize: '0.9rem', minWidth: '950px' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', color: 'white', fontSize: '0.9rem', minWidth: '1150px' }}>
                 <thead>
                   <tr style={{ background: '#0f172a', borderBottom: '1px solid #334155', color: '#94a3b8' }}>
-                    {['رقم الفاتورة', 'المورد / الجهة', 'التصنيف المالي', 'المبلغ', 'دورية السداد', 'تاريخ الاستحقاق', 'حالة السداد', 'ملف PDF', 'الإجراءات'].map(h => <th key={h} style={thStyle}>{h}</th>)}
+                    {['رقم السجل', 'المورد / الجهة', 'التصنيف المالي', 'الإجمالي المسجل', 'ضريبة المستند', 'دورية السداد', 'تاريخ الاستحقاق', 'حالة السداد', 'المراجعة', 'ملف PDF', 'الإجراءات'].map(h => <th key={h} style={thStyle}>{h}</th>)}
                   </tr>
                 </thead>
                 <tbody>
@@ -1350,18 +1425,28 @@ export default function SalesContractsPage() {
                         <td style={{ ...tdStyle, fontWeight: 'bold' }}>{b.supplier}</td>
                         <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}><span style={{ padding: '4px 8px', borderRadius: '6px', background: '#b45309', color: 'white', fontSize: '0.75rem' }}>{b.category}</span></td>
                         <td style={{ ...tdStyle, color: '#ef4444', fontWeight: 'bold', whiteSpace: 'nowrap' }}>{Number(b.amount).toLocaleString()} ر.س</td>
+                        <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>{b.vatAmount == null ? 'غير مسجلة' : `${Number(b.vatAmount).toLocaleString()} ر.س`}<div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>{b.vatTreatment === 'unknown' ? 'المعاملة غير معروفة' : b.vatTreatment}</div></td>
                         <td style={{ ...tdStyle, color: '#38bdf8', fontSize: '0.85rem', fontWeight: 'bold', whiteSpace: 'nowrap' }}>{b.frequency || 'شهري'}</td>
                         <td style={{ ...tdStyle, color: '#f59e0b', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>{formatDate(b.dueDate)}</td>
                         <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
                           <select 
                             value={b.status} 
                             onChange={(e) => handleUpdateBillStatus(b.id, e.target.value)}
-                            disabled={isSubmitting}
+                            disabled={isSubmitting || b.documentStatus === 'legacy'}
                             style={{ padding: '6px 10px', borderRadius: '6px', background: b.status === 'مسددة' ? '#065f46' : '#b45309', color: 'white', border: 'none', fontWeight: 'bold', fontSize: '0.8rem', cursor: 'pointer', outline: 'none' }}
                           >
                             <option value="مسودة">مسودة</option>
                             <option value="مسددة">مسددة</option>
                             <option value="قيد الانتظار">قيد الانتظار</option>
+                            {b.status === 'غير معروف' && <option value="غير معروف">حالة السداد غير معروفة</option>}
+                          </select>
+                        </td>
+                        <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
+                          <select value={b.documentStatus} onChange={(e) => handleUpdateBillReviewStatus(b.id, e.target.value)} disabled={isSubmitting || b.documentStatus === 'legacy'} style={{ padding: '6px 10px', borderRadius: '6px', background: b.documentStatus === 'verified' ? '#065f46' : b.documentStatus === 'rejected' ? '#7f1d1d' : '#334155', color: 'white', border: 'none', fontWeight: 'bold', fontSize: '0.8rem' }}>
+                            <option value="legacy">سجل قديم · للعرض فقط</option>
+                            <option value="received">مستلمة</option>
+                            <option value="verified">تمت المراجعة</option>
+                            <option value="rejected">مرفوضة</option>
                           </select>
                         </td>
                         <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
@@ -1380,13 +1465,13 @@ export default function SalesContractsPage() {
                         <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                             <button onClick={() => handleViewOrPrintPDF(b)} style={actionBtn}>معاينة</button>
-                            <button onClick={() => handleDeleteBill(b.id)} style={iconDeleteBtn} title="حذف"><FiTrash2 /></button>
+                            <button onClick={() => handleDeleteBill(b.id)} style={iconDeleteBtn} title="أرشفة" disabled={b.documentStatus === 'legacy' || b.documentStatus === 'verified'}><FiTrash2 /></button>
                           </div>
                         </td>
                       </tr>
                     ))
                   ) : (
-                    <tr><td colSpan={9} style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>لا توجد فواتير التزامات واردة.</td></tr>
+                    <tr><td colSpan={11} style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>لا توجد فواتير التزامات واردة.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -1406,17 +1491,18 @@ export default function SalesContractsPage() {
                       <select 
                         value={b.status} 
                         onChange={(e) => handleUpdateBillStatus(b.id, e.target.value)}
-                        disabled={isSubmitting}
+                        disabled={isSubmitting || b.documentStatus === 'legacy'}
                         style={{ padding: '6px 10px', borderRadius: '6px', background: b.status === 'مسددة' ? '#065f46' : '#b45309', color: 'white', border: 'none', fontWeight: 'bold', fontSize: '0.8rem', outline: 'none' }}
                       >
                         <option value="مسودة">مسودة</option>
                         <option value="مسددة">مسددة</option>
                         <option value="قيد الانتظار">قيد الانتظار</option>
+                        {b.status === 'غير معروف' && <option value="غير معروف">حالة السداد غير معروفة</option>}
                       </select>
 
                       <div style={{ display: 'flex', gap: '6px' }}>
                         <button onClick={() => handleViewOrPrintPDF(b)} style={actionBtn}>معاينة</button>
-                        <button onClick={() => handleDeleteBill(b.id)} style={iconDeleteBtn}><FiTrash2 /></button>
+                        <button onClick={() => handleDeleteBill(b.id)} style={iconDeleteBtn} disabled={b.documentStatus === 'legacy' || b.documentStatus === 'verified'}><FiTrash2 /></button>
                       </div>
                     </div>
                   </div>

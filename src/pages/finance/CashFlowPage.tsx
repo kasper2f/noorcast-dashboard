@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getInvoicesSheet, getIncomingBillsSheet, getExpensesSheet, getHRPayrollSheet, getInvestorsSheet } from '@/services/dbService';
+import { getInvoicesSheet, getIncomingBillsSheet, getExpensesSheet } from '@/services/dbService';
 import { FiTrendingUp, FiTrendingDown, FiDollarSign, FiRefreshCw, FiShield, FiPercent } from 'react-icons/fi';
 
 export default function CashFlowPage() {
@@ -27,12 +27,10 @@ export default function CashFlowPage() {
     try {
       setLoading(true);
 
-      const [invoicesData, billsData, expensesData, hrData, investorsData] = await Promise.all([
+      const [invoicesData, billsData, expensesData] = await Promise.all([
         getInvoicesSheet(),
         getIncomingBillsSheet(),
-        getExpensesSheet(),
-        getHRPayrollSheet(),
-        getInvestorsSheet()
+        getExpensesSheet()
       ]);
 
       // 1. التدفق الداخل (Cash In): الفواتير الصادرة المحصلة فعلياً
@@ -71,8 +69,15 @@ export default function CashFlowPage() {
       setLiabilitiesTotal(totalLiab);
 
       // 4. إجمالي الضرائب (ضريبة القيمة المضافة الصافية المستحقة)
-      const totalInvoicesVat = inflowItems.reduce((sum, amount) => sum + (amount * 15 / 115), 0);
-      const totalBillsVat = outflowItems.reduce((sum, amount) => sum + (amount * 15 / 115), 0);
+      const totalInvoicesVat = paidInvoices.reduce((sum: number, invoice: any) => {
+        const vatAmount = invoice.vatAmount === '' || invoice.vatAmount == null ? null : cleanPrice(invoice.vatAmount);
+        const status = String(invoice.status || '').trim();
+        const ratio = status === 'تم سداد المقدم' ? 0.5 : 1;
+        return sum + (invoice.documentStatus === 'issued' && vatAmount != null ? vatAmount * ratio : 0);
+      }, 0);
+      const totalBillsVat = rawBills
+        .filter((bill: any) => bill.status === 'مسددة' && bill.documentStatus === 'verified' && bill.vatAmount !== '' && bill.vatAmount != null && bill.recoverableVatAmount !== '' && bill.recoverableVatAmount != null)
+        .reduce((sum: number, bill: any) => sum + cleanPrice(bill.recoverableVatAmount), 0);
       const netVat = totalInvoicesVat - totalBillsVat;
       setVatTotal(netVat > 0 ? netVat : 0);
 
@@ -173,7 +178,7 @@ export default function CashFlowPage() {
             {/* 4. إجمالي الضرائب */}
             <div style={{ background: '#1e293b', padding: '20px', borderRadius: '14px', border: '1px solid #334155', borderRight: '5px solid #d97706', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', boxSizing: 'border-box' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span style={{ color: '#94a3b8', fontSize: '0.85rem', fontWeight: 'bold' }}>إجمالي الضرائب (القيمة المضافة)</span>
+                <span style={{ color: '#94a3b8', fontSize: '0.85rem', fontWeight: 'bold' }}>صافي VAT المسجل داخلياً (ليس إقراراً)</span>
                 <div style={{ background: 'rgba(217, 119, 6, 0.15)', padding: '8px', borderRadius: '10px' }}>
                   <FiPercent style={{ color: '#fbbf24', fontSize: '1.2rem' }} />
                 </div>
@@ -229,7 +234,7 @@ export default function CashFlowPage() {
               {/* مؤشر الضرائب والالتزامات (أصفر) */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '0.9rem', flexWrap: 'wrap', gap: '5px' }}>
-                  <span style={{ color: '#fbbf24', fontWeight: 'bold' }}>إجمالي الضرائب المستحقة (القيمة المضافة)</span>
+                  <span style={{ color: '#fbbf24', fontWeight: 'bold' }}>صافي VAT المسجل داخلياً</span>
                   <span style={{ color: 'white', fontWeight: 'bold' }}>{vatTotal.toLocaleString()} ر.س</span>
                 </div>
                 <div style={{ width: '100%', background: '#0f172a', height: '12px', borderRadius: '6px', overflow: 'hidden', border: '1px solid #334155' }}>

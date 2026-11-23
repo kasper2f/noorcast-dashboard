@@ -38,9 +38,6 @@ export default function InvestorsPage() {
     try {
       setLoading(true);
 
-      const localInvoices = JSON.parse(localStorage.getItem('noorcast_tax_invoices') || '[]');
-      const localBills = JSON.parse(localStorage.getItem('noorcast_incoming_bills') || '[]');
-
       const [sheetData, sheetExpenses, cloudInvoices, cloudBills, freeFinanceData] = await Promise.all([
         getInvestorsSheet(),
         getExpensesSheet().catch(() => []),
@@ -61,8 +58,7 @@ export default function InvestorsPage() {
 
       setInvestors(mapped);
 
-      const allInvoices = [...localInvoices, ...(Array.isArray(cloudInvoices) ? cloudInvoices : [])];
-      const uniqueInvoices = Array.from(new Map(allInvoices.map((item: any) => [item.id || item.number, item])).values());
+      const uniqueInvoices = Array.isArray(cloudInvoices) ? cloudInvoices : [];
 
       const getEffectiveFinancials = (item: any) => {
         const status = String(item.status || '').trim();
@@ -74,8 +70,9 @@ export default function InvestorsPage() {
           ratio = 0.5; 
         }
         const effectiveTotal = rawTotal * ratio;
-        const effectiveVat = effectiveTotal * (15 / 115);
-        const effectiveBasic = effectiveTotal - effectiveVat;
+        const recordedVat = item.vatAmount === '' || item.vatAmount == null ? null : cleanPrice(item.vatAmount);
+        const effectiveVat = recordedVat == null ? null : recordedVat * ratio;
+        const effectiveBasic = effectiveVat == null ? null : effectiveTotal - effectiveVat;
         return { ratio, effectiveTotal, effectiveVat, effectiveBasic, statusLabel: status };
       };
 
@@ -85,7 +82,9 @@ export default function InvestorsPage() {
       }).filter(inv => inv.financials.ratio > 0);
 
       const totalRevenues = paidInvoicesList.reduce((sum, inv) => sum + cleanPrice(inv.financials.effectiveTotal), 0);
-      const totalInvoicesVat = paidInvoicesList.reduce((sum, inv) => sum + cleanPrice(inv.financials.effectiveVat), 0);
+      const totalInvoicesVat = paidInvoicesList
+        .filter(inv => inv.documentStatus === 'issued' && inv.financials.effectiveVat != null)
+        .reduce((sum, inv) => sum + cleanPrice(inv.financials.effectiveVat), 0);
 
       let formattedExpenses = Array.isArray(sheetExpenses) ? sheetExpenses.map((item: any, index: number) => ({
         id: String(item.id || 'sheet-' + index),
@@ -103,8 +102,7 @@ export default function InvestorsPage() {
         return amount > 0 && amount !== 5750 && !desc.includes('مقدم فاتورة') && !desc.includes('inv-2026-001');
       });
 
-      const allBills = [...localBills, ...(Array.isArray(cloudBills) ? cloudBills : [])];
-      const uniqueBills = Array.from(new Map(allBills.map((item: any) => [item.id || item.supplier, item])).values());
+      const uniqueBills = Array.isArray(cloudBills) ? cloudBills : [];
 
       const totalExpenses = formattedExpenses.reduce((sum, e) => sum + cleanPrice(e.amount), 0);
 
@@ -112,10 +110,9 @@ export default function InvestorsPage() {
         .filter(b => {
           const status = String(b.status || '').trim();
           const isPaid = status === 'مسددة';
-          const isTaxable = b.isTaxable !== false && b.isTaxable !== 'false';
-          return isPaid && isTaxable;
+          return isPaid && b.documentStatus === 'verified' && b.vatAmount !== '' && b.vatAmount != null && b.recoverableVatAmount !== '' && b.recoverableVatAmount != null;
         })
-        .reduce((sum, b) => sum + (cleanPrice(b.amount) * (15 / 115)), 0);
+        .reduce((sum, b) => sum + cleanPrice(b.recoverableVatAmount), 0);
 
       const billsLiabilities = uniqueBills
         .filter(b => String(b.status || '').trim() === 'قيد الانتظار' || String(b.status || '').trim() === 'معلق')

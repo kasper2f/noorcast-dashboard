@@ -32,6 +32,11 @@ export function ProtectedRoute() {
     if (!canAccessCurrentRoute) {
       return <Navigate to="/unauthorized" replace />;
     }
+  } else if (adminData.role === 'finance') {
+    const financeRoute = location.pathname === '/' ||
+      location.pathname.startsWith('/finance') ||
+      location.pathname === '/sales/contracts';
+    if (!financeRoute) return <Navigate to="/unauthorized" replace />;
   }
 
   return <Outlet />;

@@ -1,22 +1,18 @@
 import { useState, useEffect } from 'react';
-import { FiPlus, FiSave, FiTrash2, FiDownload, FiSearch, FiRefreshCcw } from 'react-icons/fi';
+import { FiDownload, FiRefreshCcw } from 'react-icons/fi';
 import {  
   saveExpenseToSheet,  
-  getExpensesSheet,  
   getInvoicesSheet,  
   getIncomingBillsSheet,  
   getHRPayrollSheet,  
   getInvestorsSheet,
-  getFreelanceFinanceSheet
 } from '@/services/dbService';
 
 export default function ExpensesPage() {
-  const [expenses, setExpenses] = useState<any[]>([]);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [incomingBills, setIncomingBills] = useState<any[]>([]);
   const [hrPayroll, setHrPayroll] = useState<any[]>([]);
   const [investors, setInvestors] = useState<any[]>([]);
-  const [freelanceFinance, setFreelanceFinance] = useState<any[]>([]);
 
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'main' | 'fixed' | 'investors'>('main');
@@ -55,32 +51,17 @@ export default function ExpensesPage() {
     try {
       setLoading(true);
 
-      const localInvoices = JSON.parse(localStorage.getItem('noorcast_tax_invoices') || '[]');
-      const localBills = JSON.parse(localStorage.getItem('noorcast_incoming_bills') || '[]');
-
-      const [sheetExpenses, cloudInvoices, cloudBills, hrData, invsData, freeFinanceData] = await Promise.all([
-        getExpensesSheet().catch(() => []),
+      const [cloudInvoices, cloudBills, hrData, invsData] = await Promise.all([
         getInvoicesSheet().catch(() => []),
         getIncomingBillsSheet().catch(() => []),
         getHRPayrollSheet().catch(() => []),
-        getInvestorsSheet().catch(() => []),
-        getFreelanceFinanceSheet().catch(() => [])
+        getInvestorsSheet().catch(() => [])
       ]);
 
-      const allInvoices = [...localInvoices, ...(Array.isArray(cloudInvoices) ? cloudInvoices : [])];
-      const uniqueInvoices = Array.from(new Map(allInvoices.map((item: any) => [item.id || item.number, item])).values());
-
-      const allBills = [...localBills, ...(Array.isArray(cloudBills) ? cloudBills : [])];
-      const uniqueBills = Array.from(new Map(allBills.map((item: any) => [item.id || item.supplier, item])).values());
-
-      // لا زلنا نجلب باقي الداتا لعرضها في الجداول الأخرى
-      setExpenses(Array.isArray(sheetExpenses) ? sheetExpenses : []);
-      setInvoices(uniqueInvoices);
-      setIncomingBills(uniqueBills);
+      setInvoices(Array.isArray(cloudInvoices) ? cloudInvoices : []);
+      setIncomingBills(Array.isArray(cloudBills) ? cloudBills : []);
       setHrPayroll(Array.isArray(hrData) ? hrData : []);
       setInvestors(Array.isArray(invsData) ? invsData : []);
-      setFreelanceFinance(Array.isArray(freeFinanceData) ? freeFinanceData : []);
-
     } catch (error) {
       console.error("خطأ في جلب البيانات المحاسبية:", error);
     } finally {
@@ -115,8 +96,9 @@ export default function ExpensesPage() {
     }
 
     const effectiveTotal = rawTotal * ratio;
-    const effectiveVat = effectiveTotal * (15 / 115);
-    const effectiveBasic = effectiveTotal - effectiveVat;
+    const recordedVat = item.vatAmount === '' || item.vatAmount == null ? null : cleanPrice(item.vatAmount);
+    const effectiveVat = recordedVat == null ? null : recordedVat * ratio;
+    const effectiveBasic = effectiveVat == null ? null : effectiveTotal - effectiveVat;
 
     return { ratio, effectiveTotal, effectiveVat, effectiveBasic, statusLabel: status };
   };
@@ -128,7 +110,9 @@ export default function ExpensesPage() {
   }).filter(inv => inv.financials.ratio > 0);
 
   const totalRevenues = paidInvoicesList.reduce((sum, inv) => sum + cleanPrice(inv.financials.effectiveTotal), 0);
-  const totalInvoicesVat = paidInvoicesList.reduce((sum, inv) => sum + cleanPrice(inv.financials.effectiveVat), 0);
+  const totalInvoicesVat = paidInvoicesList
+    .filter((inv) => inv.documentStatus === 'issued' && inv.financials.effectiveVat != null)
+    .reduce((sum, inv) => sum + cleanPrice(inv.financials.effectiveVat), 0);
 
   // 💡 2. المصروفات: تعتمد فقط على الفواتير الواردة المسددة
   const paidIncomingBillsList = incomingBills.map(bill => {
@@ -138,16 +122,16 @@ export default function ExpensesPage() {
     // فلتر الدفع
     if (bill.financials.ratio === 0) return false;
     // فلتر الضريبة
-    const isTaxable = bill.isTaxable !== false && bill.isTaxable !== 'false' && bill.isTaxable !== 'FALSE';
-    if (taxFilterMode === 'taxable_only' && !isTaxable) return false;
+    const hasVerifiedRecordedVat = bill.documentStatus === 'verified' && bill.vatAmount !== '' && bill.vatAmount != null && bill.recoverableVatAmount !== '' && bill.recoverableVatAmount != null;
+    if (taxFilterMode === 'taxable_only' && !hasVerifiedRecordedVat) return false;
     return true;
   });
 
   const totalExpenses = paidIncomingBillsList.reduce((sum, bill) => sum + cleanPrice(bill.financials.effectiveTotal), 0);
   
   const totalBillsVat = paidIncomingBillsList
-    .filter(b => b.isTaxable !== false && b.isTaxable !== 'false' && b.isTaxable !== 'FALSE')
-    .reduce((sum, b) => sum + cleanPrice(b.financials.effectiveVat), 0);
+    .filter((bill) => bill.documentStatus === 'verified' && bill.recoverableVatAmount !== '' && bill.recoverableVatAmount != null)
+    .reduce((sum, bill) => sum + cleanPrice(bill.recoverableVatAmount) * bill.financials.ratio, 0);
 
   // 💡 3. الالتزامات: تعتمد فقط على الفواتير الواردة غير المسددة
   const totalLiabilities = incomingBills
@@ -163,15 +147,15 @@ export default function ExpensesPage() {
 
   const handleExportFinancialReport = () => {
     const reportTitle = taxFilterMode === 'taxable_only' 
-      ? "=== تقرير القوائم المالية (المصروفات الخاضعة للضريبة فقط للإقرار) ===" 
-      : "=== تقرير القوائم المالية والملخص المحاسبي (الشامل) ===";
+      ? "=== ملخص داخلي للفواتير الواردة الموثقة ضريبياً (ليس إقراراً ضريبياً) ===" 
+      : "=== تقرير مالي داخلي (ليس إقراراً ضريبياً) ===";
 
     const reportRows = [
       [reportTitle],
       [`إجمالي الإيرادات:,${totalRevenues} ر.س`],
       [`إجمالي المصروفات:,${totalExpenses} ر.س`],
       [`إجمالي الالتزامات:,${totalLiabilities} ر.س`],
-      [`صافي الضريبة المستحقة:,${netVatDue} ر.س`],
+      [`صافي ضريبة القيمة المضافة المسجلة داخلياً:,${netVatDue} ر.س`],
       [`صافي الربح الفعلي:,${netActualProfit} ر.س`],
       [""],
       ["=== تفصيل الحركات ==="],
@@ -183,8 +167,7 @@ export default function ExpensesPage() {
     });
 
     paidIncomingBillsList.forEach((b: any) => {
-      const isTax = b.isTaxable !== false && b.isTaxable !== 'false' && b.isTaxable !== 'FALSE';
-      const billDesc = isTax ? "فاتورة واردة - خاضعة للضريبة" : "فاتورة واردة - غير خاضعة للضريبة";
+      const billDesc = b.documentStatus === 'verified' ? "فاتورة واردة - تمت مراجعتها" : "فاتورة واردة - غير مراجعة";
       reportRows.push([billDesc, "مصروف", b.category || b.supplier, -cleanPrice(b.financials.effectiveTotal), b.financials.statusLabel, formatDateClean(b.dueDate || b.date)]);
     });
 
@@ -246,7 +229,7 @@ export default function ExpensesPage() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '15px' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 'bold' }}>الايرادات والمصروفات</h1>
-          <p style={{ color: '#94a3b8', fontSize: '0.85rem', margin: '4px 0 0 0' }}>حاسبة مالية منضبطة ومطهرة تمنع أي تضخم أو تخلخل في الأرقام والضرائب</p>
+          <p style={{ color: '#94a3b8', fontSize: '0.85rem', margin: '4px 0 0 0' }}>ملخص مالي داخلي يعتمد على القيم المسجلة في المستندات ولا يستنتج الضريبة للسجلات القديمة</p>
         </div>
         
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
@@ -261,18 +244,18 @@ export default function ExpensesPage() {
       </div>
 
       <div style={{ display: 'flex', gap: '15px', marginTop: '20px', background: '#1e293b', padding: '12px 18px', borderRadius: '12px', border: '1px solid #334155', alignItems: 'center', flexWrap: 'wrap' }}>
-        <span style={{ fontSize: '0.9rem', color: '#94a3b8', fontWeight: 'bold' }}>فلتر عرض المصروفات والأرباح للتقارير:</span>
+        <span style={{ fontSize: '0.9rem', color: '#94a3b8', fontWeight: 'bold' }}>عرض المصروفات:</span>
         <button 
           onClick={() => setTaxFilterMode('all')} 
           style={{ padding: '8px 16px', borderRadius: '8px', border: taxFilterMode === 'all' ? '1px solid #3b82f6' : '1px solid #334155', background: taxFilterMode === 'all' ? '#2563eb' : '#0f172a', color: 'white', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.85rem' }}
         >
-           الكل (شامل غير الخاضع للضريبة)
+           الكل
         </button>
         <button 
           onClick={() => setTaxFilterMode('taxable_only')} 
           style={{ padding: '8px 16px', borderRadius: '8px', border: taxFilterMode === 'taxable_only' ? '1px solid #059669' : '1px solid #334155', background: taxFilterMode === 'taxable_only' ? '#059669' : '#0f172a', color: 'white', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.85rem' }}
         >
-           الخاضعة للضريبة فقط (الصافي للإقرار الضريبي)
+           الفواتير الواردة الموثقة ضريبياً فقط
         </button>
       </div>
 
@@ -297,7 +280,7 @@ export default function ExpensesPage() {
             <strong style={{ display: 'block', fontSize: '1.4rem', color: '#38bdf8', marginTop: '5px' }}>{totalLiabilities.toLocaleString()} ر.س</strong>
           </div>
           <div style={cardStyle}>
-            <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>ضريبة القيمة المضافة (صافي الفعلي):</span>
+            <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>صافي VAT المسجلة داخلياً (ليس إقراراً ضريبياً):</span>
             <strong style={{ display: 'block', fontSize: '1.4rem', color: '#fbbf24', marginTop: '5px' }}>{netVatDue.toLocaleString()} ر.س</strong>
           </div>
           <div style={{ ...cardStyle, background: '#065f46', border: '1px solid #059669' }}>
@@ -338,8 +321,7 @@ export default function ExpensesPage() {
                       </tr>
                     ))}
                     {paidIncomingBillsList.map((b: any, index: number) => {
-                      const isTax = b.isTaxable !== false && b.isTaxable !== 'false' && b.isTaxable !== 'FALSE';
-                      const billSourceText = isTax ? "فاتورة واردة - خاضعة للضريبة" : "فاتورة واردة - غير خاضعة للضريبة";
+                      const billSourceText = b.documentStatus === 'verified' ? "فاتورة واردة - تمت مراجعتها" : "فاتورة واردة - غير مراجعة";
                       return (
                         <tr key={`bill-${b.id}`} style={{ borderBottom: '1px solid #334155', background: (index + paidInvoicesList.length) % 2 === 0 ? '#1e293b' : '#1a2638' }}>
                           <td style={{ ...tdStyle, fontWeight: 'bold' }}>{billSourceText}</td>
@@ -373,8 +355,7 @@ export default function ExpensesPage() {
                 ))}
                 
                 {paidIncomingBillsList.map((b: any) => {
-                  const isTax = b.isTaxable !== false && b.isTaxable !== 'false' && b.isTaxable !== 'FALSE';
-                  const billSourceText = isTax ? "فاتورة واردة (خاضعة للضريبة)" : "فاتورة واردة (غير خاضعة للضريبة)";
+                  const billSourceText = b.documentStatus === 'verified' ? "فاتورة واردة (تمت مراجعتها)" : "فاتورة واردة (غير مراجعة)";
                   return (
                     <div key={`bill-m-${b.id}`} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '8px', color: 'white' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

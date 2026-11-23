@@ -9,6 +9,7 @@ import {
   saveFreelancerContractToSheet,
   getGeneralDocumentsSheet,
   saveGeneralDocumentToSheet,
+  getCompanyProfileSheet,
   uploadFileToCloudinary
 } from '@/services/dbService';
 
@@ -19,15 +20,12 @@ export default function ContractsArchivePage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loadingCloud, setLoadingCloud] = useState(true); // تبدأ بـ true لضمان ظهور مؤشر التحميل فور الفتح
 
-  const [companyInfo] = useState(() => {
+  const [companyInfo, setCompanyInfo] = useState(() => {
     try {
-      const saved = localStorage.getItem('noorcast_company_profile');
-      return saved ? JSON.parse(saved) : {
-        name: 'شركة نوركاست للإعلام والإنتاج',
-        city: 'الرياض، المملكة العربية السعودية'
-      };
+      const saved = sessionStorage.getItem('noorcast_company_profile');
+      return saved ? JSON.parse(saved) : { name: '', city: '' };
     } catch {
-      return { name: 'شركة نوركاست للإعلام والإنتاج', city: 'الرياض' };
+      return { name: '', city: '' };
     }
   });
 
@@ -48,6 +46,12 @@ export default function ContractsArchivePage() {
 
   useEffect(() => {
     loadAllContracts();
+    getCompanyProfileSheet().then((profile) => {
+      if (profile) {
+        setCompanyInfo(profile);
+        sessionStorage.setItem('noorcast_company_profile', JSON.stringify(profile));
+      }
+    });
   }, []);
 
   const validateAndAlertEmpty = (data: any[], tabName: string) => {

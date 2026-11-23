@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { FiPlus, FiFileText, FiDownload, FiEdit2, FiTrash2, FiSearch, FiRefreshCw, FiX } from 'react-icons/fi';
+import { FiPlus, FiFileText, FiEdit2, FiTrash2, FiSearch, FiRefreshCw, FiX } from 'react-icons/fi';
 import {  
   getQuotesSheet,
+  getCompanyProfileSheet,
   saveQuoteToSheet,
   uploadFileToCloudinary
 } from '@/services/dbService';
@@ -40,30 +41,12 @@ export default function QuotesPage() {
     }
   };
 
-  const [companyInfo] = useState(() => {
+  const [companyInfo, setCompanyInfo] = useState(() => {
     try {
-      const saved = localStorage.getItem('noorcast_company_profile');
-      return saved ? JSON.parse(saved) : {
-        name: 'شركة نوركاست للإعلام والإنتاج',
-        mainCompanyName: 'شركة النوركاست العالمية المحدودة',
-        crNumber: '1010000000',
-        vatNumber: '300000000000003',
-        city: 'الرياض، المملكة العربية السعودية',
-        bankName: 'مصرف الراجحي',
-        bankAccountName: 'شركة نوركاست للإعلام والإنتاج',
-        bankIban: 'SA0380000000108010000003'
-      };
+      const saved = sessionStorage.getItem('noorcast_company_profile');
+      return saved ? JSON.parse(saved) : { name: '', mainCompanyName: '', crNumber: '', vatNumber: '', city: '', bankName: '', bankAccountName: '', bankIban: '' };
     } catch {
-      return { 
-        name: 'شركة نوركاست للإعلام والإنتاج', 
-        mainCompanyName: 'شركة النوركاست العالمية المحدودة',
-        crNumber: '1010000000', 
-        vatNumber: '300000000000003', 
-        city: 'الرياض',
-        bankName: 'مصرف الراجحي',
-        bankAccountName: 'شركة نوركاست للإعلام والإنتاج',
-        bankIban: 'SA0380000000108010000003'
-      };
+      return { name: '', mainCompanyName: '', crNumber: '', vatNumber: '', city: '', bankName: '', bankAccountName: '', bankIban: '' };
     }
   });
 
@@ -78,6 +61,12 @@ export default function QuotesPage() {
 
   useEffect(() => {
     loadQuotes();
+    getCompanyProfileSheet().then((profile) => {
+      if (profile) {
+        setCompanyInfo(profile);
+        sessionStorage.setItem('noorcast_company_profile', JSON.stringify(profile));
+      }
+    });
   }, []);
 
   const loadQuotes = async () => {
@@ -98,8 +87,8 @@ export default function QuotesPage() {
             clientTaxNumber: String(q.clientTaxNumber || ''),
             items: parsedItems.length > 0 ? parsedItems : [{ serviceName: 'خدمة', quantity: 1, description: '', unitPrice: cleanPrice(q.amount), discountPercent: 0 }],
             amount: Number(q.amount || 0),
-            vat: Number(q.vat || 0),
-            total: Number(q.total || 0),
+            vat: q.vat === '' || q.vat == null ? null : Number(q.vat),
+            total: q.total === '' || q.total == null ? null : Number(q.total),
             discount: cleanPrice(q.discount || 0),
             terms: String(q.terms || ''),
             fileUrl: q.fileUrl || '',
@@ -233,9 +222,10 @@ export default function QuotesPage() {
   const handlePrintQuote = (item: any) => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    const subTotal = Number(item.amount || 0);
-    const vatAmount = item.vat || (subTotal * 0.15);
-    const finalTotal = item.total || (subTotal + vatAmount);
+    const subTotal = item.amount == null ? null : Number(item.amount);
+    const subTotalLabel = subTotal == null ? 'غير محدد' : subTotal.toLocaleString();
+    const vatAmount = item.vat == null ? null : Number(item.vat);
+    const finalTotal = item.total == null ? null : Number(item.total);
 
     printWindow.document.write(`
       <html lang="ar" dir="rtl">
@@ -264,8 +254,8 @@ export default function QuotesPage() {
         <body>
           <div class="header">
             <img src="${noorcastLogoUrl}" alt="Noorcast Logo" class="logo-img" />
-            <div class="main-comp">${companyInfo.mainCompanyName || 'شركة النوركاست العالمية المحدودة'}</div>
-            <div class="sub-comp">السجل: ${companyInfo.crNumber} | الرقم الضريبي: ${companyInfo.vatNumber}</div>
+            <div class="main-comp">${companyInfo.mainCompanyName || companyInfo.name || ''}</div>
+            <div class="sub-comp">${companyInfo.crNumber ? `السجل: ${companyInfo.crNumber}` : ''} ${companyInfo.vatNumber ? `| الرقم الضريبي: ${companyInfo.vatNumber}` : ''}</div>
           </div>
 
           <div class="doc-header-center">
@@ -273,7 +263,7 @@ export default function QuotesPage() {
             <div class="doc-meta">
               <strong>رقم المستند:</strong> ${item.id} &nbsp;|&nbsp; 
               <strong>تاريخ الإصدار:</strong> ${formatDate(item.date)}
-              <br/><strong>العنوان:</strong> ${companyInfo.city}
+              ${companyInfo.city ? `<br/><strong>العنوان:</strong> ${companyInfo.city}` : ''}
             </div>
           </div>
 
@@ -316,9 +306,9 @@ export default function QuotesPage() {
                   <td>خدمة</td>
                   <td>-</td>
                   <td>1</td>
-                  <td>${subTotal.toLocaleString()} ر.س</td>
+                  <td>${subTotalLabel} ر.س</td>
                   <td>0%</td>
-                  <td>${subTotal.toLocaleString()} ر.س</td>
+                  <td>${subTotalLabel} ر.س</td>
                 </tr>
               `}
             </tbody>
@@ -326,9 +316,9 @@ export default function QuotesPage() {
 
           <div class="total-section">
             ${item.discount ? `<p>نسبة الخصم الإضافي: ${item.discount}%</p>` : ''}
-            <p>المبلغ غير شامل الضريبة: ${subTotal.toLocaleString()} ر.س</p>
-            <p>ضريبة القيمة المضافة (15%): ${vatAmount.toLocaleString()} ر.س</p>
-            <p style="color: #f59e0b; font-size: 1.2rem;">الإجمالي النهائي شامل الضريبة: ${finalTotal.toLocaleString()} ر.س</p>
+            ${subTotal != null ? `<p>المبلغ المسجل قبل الضريبة: ${subTotal.toLocaleString()} ر.س</p>` : ''}
+            ${vatAmount != null ? `<p>ضريبة القيمة المضافة المسجلة: ${vatAmount.toLocaleString()} ر.س</p>` : '<p>بيانات الضريبة غير متاحة لهذا السجل.</p>'}
+            ${finalTotal != null ? `<p style="color: #f59e0b; font-size: 1.2rem;">الإجمالي المسجل: ${finalTotal.toLocaleString()} ر.س</p>` : ''}
           </div>
 
           ${companyInfo.bankIban ? `
@@ -348,7 +338,7 @@ export default function QuotesPage() {
           ` : ''}
 
           <div class="footer">
-            <p>هذا المستند صادر إلكترونياً من نظام نوركاست الإداري ويعتبر معتمداً رسمياً وفق لوائح وأنظمة المملكة العربية السعودية.</p>
+            <p>عرض سعر داخلي صادر من نظام نوركاست، ولا يعد فاتورة ضريبية أو اعتماداً من ZATCA.</p>
           </div>
           <script>window.print();</script>
         </body>
@@ -365,10 +355,10 @@ export default function QuotesPage() {
       <div style={{ textAlign: 'center', marginBottom: '30px', borderBottom: '1px solid #334155', paddingBottom: '18px' }}>
         <img src={noorcastLogoUrl} alt="Noorcast Logo" style={{ height: '45px', objectFit: 'contain', marginBottom: '8px' }} />
         <div style={{ fontSize: '1.35rem', fontWeight: 'bold', color: '#f59e0b', letterSpacing: '0.5px' }}>
-          {companyInfo.mainCompanyName || 'شركة النوركاست العالمية المحدودة'}
+          {companyInfo.mainCompanyName || companyInfo.name || ''}
         </div>
         <div style={{ fontSize: '0.95rem', color: '#94a3b8', marginTop: '4px' }}>
-          السجل التجاري: {companyInfo.crNumber} | الرقم الضريبي: {companyInfo.vatNumber}
+          {companyInfo.crNumber && `السجل التجاري: ${companyInfo.crNumber}`} {companyInfo.vatNumber && `| الرقم الضريبي: ${companyInfo.vatNumber}`}
         </div>
       </div>
 
@@ -530,7 +520,6 @@ const inputStyle = { width: '100%', padding: '10px 12px', borderRadius: '8px', b
 const labelStyle = { fontSize: '0.85rem', color: '#1e293b', fontWeight: 'bold', display: 'block', marginBottom: '5px' };
 const primaryBtn = { padding: '10px 18px', background: '#f59e0b', border: 'none', borderRadius: '10px', color: '#000000', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.9rem' };
 const secondaryBtn = { padding: '8px 16px', background: '#334155', border: '1px solid #475569', borderRadius: '8px', color: '#f59e0b', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem' };
-const cancelBtn = { padding: '10px 18px', background: '#64748b', border: 'none', borderRadius: '10px', color: 'white', cursor: 'pointer', fontWeight: 'bold' };
 const actionBtn = { background: '#334155', color: '#f59e0b', border: '1px solid #475569', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem', whiteSpace: 'nowrap' as const };
 const iconEditBtn = { background: '#f59e0b', color: '#000000', border: 'none', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontWeight: 'bold' };
 const iconDeleteBtn = { background: '#ef4444', color: 'white', border: 'none', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' };

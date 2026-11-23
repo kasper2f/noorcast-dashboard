@@ -22,10 +22,11 @@ export default function PLPage() {
     try {
       setLoading(true);
 
-      const [invoicesData, expensesData, investorsData] = await Promise.all([
+      const [invoicesData, expensesData, investorsData, billsData] = await Promise.all([
         getInvoicesSheet(),
         getExpensesSheet(),
-        getInvestorsSheet()
+        getInvestorsSheet(),
+        getIncomingBillsSheet()
       ]);
 
       const paidInvoices = Array.isArray(invoicesData) ? invoicesData.filter((inv: any) => {
@@ -56,18 +57,15 @@ export default function PLPage() {
       const totalCombinedExpensesAndLiabilities = totalExpensesFromPage + totalInvestorsLiabilities;
 
       const totalInvoicesVat = paidInvoices.reduce((sum, inv) => {
-        const rawTotal = cleanPrice(inv.total || inv.amount);
         const status = String(inv.status || '').trim();
         const ratio = (status === 'تم سداد المقدم') ? 0.5 : 1.0;
-        return sum + ((rawTotal * ratio) * 15 / 115);
+        const vatAmount = inv.vatAmount === '' || inv.vatAmount == null ? null : cleanPrice(inv.vatAmount);
+        return sum + (inv.documentStatus === 'issued' && vatAmount != null ? vatAmount * ratio : 0);
       }, 0);
 
-      const totalBillsVat = rawExpenses.filter((e: any) => {
-        const t = String(e.type || '').trim().toLowerCase();
-        const desc = String(e.description || '').toLowerCase();
-        const amount = cleanPrice(e.amount);
-        return t !== 'إيراد' && t !== 'irad' && amount > 0 && amount !== 5750 && !desc.includes('مقدم فاتورة');
-      }).reduce((sum, e) => sum + (cleanPrice(e.amount) * 15 / 115), 0);
+      const totalBillsVat = (Array.isArray(billsData) ? billsData : [])
+        .filter((bill: any) => bill.status === 'مسددة' && bill.documentStatus === 'verified' && bill.vatAmount !== '' && bill.vatAmount != null && bill.recoverableVatAmount !== '' && bill.recoverableVatAmount != null)
+        .reduce((sum: number, bill: any) => sum + cleanPrice(bill.recoverableVatAmount), 0);
 
       const netVatDue = totalInvoicesVat - totalBillsVat;
 
@@ -110,7 +108,7 @@ export default function PLPage() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '15px', marginBottom: '25px' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '1.85rem', fontWeight: 'bold' }}>تقرير الأرباح والخسائر (P&L)</h1>
-          <p style={{ color: '#94a3b8', fontSize: '0.9rem', margin: '4px 0 0 0' }}>تحليل الأداء المالي وصافي الأرباح الفعلي موحداً عبر قوقل شيت</p>
+          <p style={{ color: '#94a3b8', fontSize: '0.9rem', margin: '4px 0 0 0' }}>ملخص داخلي مبني على المبالغ والضرائب المثبتة في السجلات، وليس إقراراً ضريبياً</p>
         </div>
         <button onClick={loadPLCloudData} style={primaryBtn}>
           <FiRefreshCw style={{ marginLeft: '5px' }} /> تحديث سحابي 🔄
