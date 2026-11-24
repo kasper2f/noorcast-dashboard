@@ -712,9 +712,10 @@ export default function SalesContractsPage() {
     }
     const invoiceItems = Array.isArray(item.items) ? item.items as InvoiceLineItem[] : [];
     const invoiceHasUnknownTreatment = docType === 'invoice' && invoiceItems.some((line) => !line.vatTreatment || line.vatTreatment === 'unknown');
+    const invoiceUsesStandardVatOnly = docType === 'invoice' && invoiceItems.length > 0 && invoiceItems.every((line) => line.vatTreatment === 'standard');
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    const subTotal = invoiceHasUnknownTreatment || item.amount == null ? null : Number(item.amount);
+    const subTotal = item.amount == null ? null : Number(item.amount);
     const subTotalLabel = subTotal == null ? 'غير محدد' : subTotal.toLocaleString();
     const printedInvoiceTotals = docType === 'invoice' && !invoiceHasUnknownTreatment
       ? calculateInvoiceVat(invoiceItems, item.amountBasis === 'inclusive' ? 'inclusive' : 'exclusive', item.discount)
@@ -753,15 +754,16 @@ export default function SalesContractsPage() {
             <img src="${noorcastLogoUrl}" alt="Noorcast Logo" class="logo-img" />
             <div class="main-comp">${escapeHtml(companyInfo.mainCompanyName || companyInfo.name || '')}</div>
             <div class="sub-comp">${companyInfo.crNumber ? `السجل: ${escapeHtml(companyInfo.crNumber)}` : ''} ${companyInfo.vatNumber ? `| الرقم الضريبي: ${escapeHtml(companyInfo.vatNumber)}` : ''}</div>
+            ${docType === 'invoice' ? '<div class="sub-comp">العنوان الوطني: RCSB3723، مبنى 3723، شارع الخميس، حي الصالحية، الرياض 12662، المملكة العربية السعودية | الرقم الفرعي: 8297</div>' : ''}
           </div>
 
           <div class="doc-header-center">
-            <h3>${docType === 'invoice' ? (isDraftInvoice ? 'مسودة فاتورة داخلية' : 'فاتورة داخلية') : 'عرض سعر'}</h3>
+            <h3>${docType === 'invoice' ? (isDraftInvoice ? 'مسودة فاتورة ضريبية' : 'فاتورة ضريبية') : 'عرض سعر'}</h3>
             <div class="doc-meta">
               <strong>${isDraftInvoice ? 'حالة المستند:' : 'رقم المستند:'}</strong> ${isDraftInvoice ? 'مسودة غير مرقمة' : escapeHtml(documentNumber)} &nbsp;|&nbsp; 
               <strong>تاريخ الإصدار:</strong> ${escapeHtml(formatDate(item.date))} 
               ${item.dueDate ? `&nbsp;|&nbsp; <strong>تاريخ الاستحقاق:</strong> ${escapeHtml(formatDate(item.dueDate))}` : ''}
-              ${companyInfo.city ? `<br/><strong>العنوان:</strong> ${escapeHtml(companyInfo.city)}` : ''}
+              ${docType !== 'invoice' && companyInfo.city ? `<br/><strong>العنوان:</strong> ${escapeHtml(companyInfo.city)}` : ''}
             </div>
           </div>
 
@@ -779,7 +781,7 @@ export default function SalesContractsPage() {
                 <th>الكمية</th>
                 <th>السعر</th>
                 <th>الخصم (%)</th>
-                <th>القيمة المسجلة</th>
+                <th>${docType === 'invoice' ? (invoiceHasUnknownTreatment ? 'الإجمالي قبل الضريبة' : 'الإجمالي شامل ضريبة القيمة المضافة') : 'القيمة المسجلة'}</th>
               </tr>
             </thead>
             <tbody>
@@ -815,10 +817,9 @@ export default function SalesContractsPage() {
 
           <div class="total-section">
             ${item.discount ? `<p>نسبة الخصم الإضافي: ${item.discount}%</p>` : ''}
-            ${invoiceHasUnknownTreatment ? '<p>المعاملة الضريبية غير مكتملة؛ لا يمكن حساب الإجمالي الضريبي لهذه المسودة.</p>' : ''}
             ${subTotal != null ? `<p>المبلغ قبل الضريبة: ${subTotal.toLocaleString()} ر.س</p>` : ''}
-            ${vatAmount != null ? `<p>ضريبة القيمة المضافة (النسبة النظامية المطبقة حسب بنود المستند): ${vatAmount.toLocaleString()} ر.س</p>` : '<p>بيانات الضريبة غير متاحة لهذا السجل القديم.</p>'}
-            ${finalTotal != null ? `<p style="color: #2563eb; font-size: 1.2rem;">الإجمالي المسجل: ${finalTotal.toLocaleString()} ر.س</p>` : ''}
+            ${vatAmount != null ? `<p>${docType === 'invoice' ? (invoiceUsesStandardVatOnly ? `ضريبة القيمة المضافة (${SAUDI_STANDARD_VAT_RATE}%)` : 'ضريبة القيمة المضافة') : 'ضريبة القيمة المضافة (النسبة النظامية المطبقة حسب بنود المستند)'}: ${vatAmount.toLocaleString()} ر.س</p>` : docType === 'invoice' ? '<p>ضريبة القيمة المضافة: —</p>' : '<p>بيانات الضريبة غير متاحة لهذا السجل القديم.</p>'}
+            ${finalTotal != null ? `<p style="color: #2563eb; font-size: 1.2rem;">${docType === 'invoice' ? 'الإجمالي شامل ضريبة القيمة المضافة' : 'الإجمالي المسجل'}: ${finalTotal.toLocaleString()} ر.س</p>` : ''}
           </div>
 
           ${companyInfo.bankIban ? `
@@ -837,9 +838,7 @@ export default function SalesContractsPage() {
             </div>
           ` : ''}
 
-          <div class="footer">
-            <p>${docType === 'invoice' ? 'مستند داخلي. هذا النظام غير متصل بمنظومة فاتورة لدى ZATCA، ولا يثبت هذا المستند الامتثال أو الاعتماد الرسمي.' : 'عرض سعر صادر من النظام الإداري، ولا يعد فاتورة ضريبية.'}</p>
-          </div>
+          ${docType === 'quote' ? '<div class="footer"><p>عرض سعر صادر من النظام الإداري، ولا يعد فاتورة ضريبية.</p></div>' : ''}
           <script>window.print();</script>
         </body>
       </html>
