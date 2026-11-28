@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getOrders } from '@/services/dbService';
+import { getOrders, getHREmployeesSheet } from '@/services/dbService';
 import { FiSearch, FiStar, FiTrendingUp, FiRefreshCw, FiUser } from 'react-icons/fi';
 
 export function HROverviewPage() {
@@ -17,15 +17,7 @@ export function HROverviewPage() {
       setLoading(true);
 
       // 1. المصدر الأساسي: سحب الموظفين من مسير الرواتب (LocalStorage أو الشيت)
-      let payrollData = JSON.parse(localStorage.getItem('hr-payroll-data') || '[]');
-      
-      // إذا كان مسير الرواتب فارغاً، نضع موظف تجريبي افتراضي لكي تظهر اللوحة فوراً
-      if (payrollData.length === 0) {
-        payrollData = [
-          { id: '1', name: 'احمد مرتضى اسماعيل', username: 'احمد', role: 'مدير تشغيل', department: 'التشغيل والإدارة', netSalary: 5000 }
-        ];
-        localStorage.setItem('hr-payroll-data', JSON.stringify(payrollData));
-      }
+      const payrollData = await getHREmployeesSheet();
 
       // 2. سحب الطلبات والـ CRM
       const orders = await getOrders();

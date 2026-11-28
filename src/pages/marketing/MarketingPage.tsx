@@ -1,10 +1,11 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
-import { FiTrendingUp, FiTag, FiShare2, FiCalendar, FiPlus, FiTrash2, FiEdit2, FiLoader, FiRefreshCw, FiUpload, FiX, FiEdit } from 'react-icons/fi';
-import { getCoupons, getMarketingSocialSheet, saveMarketingSocialToSheet, deleteMarketingSocialFromSheet, logDashboardAction, uploadFileToCloudinary } from '@/services/dbService';
+import { FiTrendingUp, FiTag, FiShare2, FiCalendar, FiPlus, FiTrash2, FiEdit2, FiRefreshCw, FiUpload, FiX, FiEdit } from 'react-icons/fi';
+import { getCoupons, getMarketingSocialSheet, saveMarketingSocialToSheet, deleteMarketingSocialFromSheet, saveCouponToSheet, logDashboardAction, uploadFileToCloudinary } from '@/services/dbService';
 
-const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzlL0sfoWhBFXXoLd9ZiPu6boq9WvLlalu4_kf6DkXMdQtmf-XMM32Hxrq0TzFPga3K/exec';
 
 export default function MarketingPage() {
+  const { can } = usePermissions();
   const [activeTab, setActiveTab] = useState('social'); 
   const [loading, setLoading] = useState(true); // تبدأ بـ true لضمان ظهور مؤشر التحميل فور الفتح
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -129,17 +130,7 @@ export default function MarketingPage() {
     }
     setIsSubmitting(true);
     try {
-      await fetch(GOOGLE_SCRIPT_URL, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'saveCoupon',
-          code: couponFormData.code.toUpperCase(),
-          discount: couponFormData.discount,
-          active: couponFormData.status === 'نشط'
-        })
-      });
+      await saveCouponToSheet({ code: couponFormData.code.toUpperCase(), discount: couponFormData.discount, active: couponFormData.status === 'نشط' });
       await fetchDataFromCloud();
       await logDashboardAction('COUPON_UPDATE', couponFormData.code, `تم حفظ الكوبون التسويقي سحابياً`);
       setIsCouponModalOpen(false);
@@ -155,17 +146,7 @@ export default function MarketingPage() {
   const handleToggleCouponStatus = async (item: any) => {
     const newStatus = item.status === 'نشط' ? 'متوقف' : 'نشط';
     try {
-      await fetch(GOOGLE_SCRIPT_URL, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'saveCoupon',
-          code: item.code,
-          discount: item.discount,
-          active: newStatus === 'نشط'
-        })
-      });
+      await saveCouponToSheet({ code: item.code, discount: item.discount, active: newStatus === 'نشط' });
       await fetchDataFromCloud();
       alert(`تم تحديث حالة الكوبون إلى [${newStatus}] بنجاح!`);
     } catch (e) {
@@ -281,14 +262,14 @@ export default function MarketingPage() {
             <FiRefreshCw className={loading ? "spin" : ""} /> {loading ? 'جاري المزامنة...' : 'مزامنة سحابية 🔄'}
           </button>
           {activeTab === 'social' && (
-            <button onClick={handleOpenAddModal} style={primaryBtn}>
+            can('marketing', 'content', 'create') && (<button onClick={handleOpenAddModal} style={primaryBtn}>
               <FiPlus /> إضافة منشور جديد 
-            </button>
+            </button>)
           )}
           {activeTab === 'campaigns' && (
-            <button onClick={() => { setCouponFormData({ code: '', discount: '', status: 'نشط' }); setIsCouponModalOpen(true); }} style={primaryBtn}>
+            can('marketing', 'coupons', 'create') && (<button onClick={() => { setCouponFormData({ code: '', discount: '', status: 'نشط' }); setIsCouponModalOpen(true); }} style={primaryBtn}>
               <FiPlus /> إضافة كوبون جديد 🏷️
-            </button>
+            </button>)
           )}
         </div>
       </div>
@@ -360,9 +341,9 @@ export default function MarketingPage() {
             </div>
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end' }}>
-              <button onClick={handleSaveItem} style={primaryBtn} disabled={isSubmitting}>
+              {(can('marketing', 'content', 'create') || can('marketing', 'content', 'edit')) && (<button onClick={handleSaveItem} style={primaryBtn} disabled={isSubmitting}>
                 {isSubmitting ? '⏳ جاري الرفع والحفظ...' : 'حفظ سحابياً 🚀'}
-              </button>
+              </button>)}
               <button onClick={() => setIsModalOpen(false)} style={cancelBtn} disabled={isSubmitting}>إلغاء</button>
             </div>
           </div>
@@ -476,18 +457,18 @@ export default function MarketingPage() {
                           </td>
 
                           <td style={tdStyle}>
-                            <select value={item?.status || 'مجدول'} onChange={(e) => handleStatusChange(item.id, e.target.value)} style={statusSelectStyle(item?.status)}>
+                            {(can('marketing', 'content', 'approve') || can('marketing', 'content', 'edit')) && (<select value={item?.status || 'مجدول'} onChange={(e) => handleStatusChange(item.id, e.target.value)} style={statusSelectStyle(item?.status)}>
                               <option>مجدول</option>
                               <option>معتمد</option>
                               <option>نشط</option>
                               <option>متوقف</option>
-                            </select>
+                            </select>)}
                           </td>
                           <td style={{ ...tdStyle, fontSize: '0.8rem', color: '#94a3b8' }}>👤 {item?.updatedBy || 'النظام'}</td>
                           <td style={tdStyle}>
                             <div style={{ display: 'flex', gap: '6px' }}>
-                              <button onClick={() => handleOpenEditModal(item)} style={editBtn}><FiEdit2 /></button>
-                              <button onClick={() => handleDeleteItem(item.id)} style={deleteBtn}><FiTrash2 /></button>
+                              {can('marketing', 'content', 'edit') && (<button onClick={() => handleOpenEditModal(item)} style={editBtn}><FiEdit2 /></button>)}
+                              {can('marketing', 'content', 'delete') && (<button onClick={() => handleDeleteItem(item.id)} style={deleteBtn}><FiTrash2 /></button>)}
                             </div>
                           </td>
                         </tr>
@@ -502,12 +483,12 @@ export default function MarketingPage() {
                     <div key={item?.id || idx} style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <span style={{ color: '#38bdf8', fontWeight: 'bold' }}>{item?.platform || 'تيك توك'} ({item?.postType || 'فيديو'})</span>
-                        <select value={item?.status || 'مجدول'} onChange={(e) => handleStatusChange(item.id, e.target.value)} style={statusSelectStyle(item?.status)}>
+                        {(can('marketing', 'content', 'approve') || can('marketing', 'content', 'edit')) && (<select value={item?.status || 'مجدول'} onChange={(e) => handleStatusChange(item.id, e.target.value)} style={statusSelectStyle(item?.status)}>
                           <option>مجدول</option>
                           <option>معتمد</option>
                           <option>نشط</option>
                           <option>متوقف</option>
-                        </select>
+                        </select>)}
                       </div>
                       <div style={{ fontWeight: 'bold', fontSize: '1rem', color: '#f8fafc' }}>{item?.postTitle || 'بدون عنوان'}</div>
                       <p style={{ fontSize: '0.85rem', color: '#cbd5e1', margin: 0, whiteSpace: 'pre-wrap' }}>{item?.caption || ''}</p>
@@ -549,8 +530,8 @@ export default function MarketingPage() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #334155', paddingTop: '8px', fontSize: '0.8rem', color: '#94a3b8' }}>
                         <span>📅 {item?.date || '-'} | 👤 {item?.updatedBy || 'النظام'}</span>
                         <div style={{ display: 'flex', gap: '6px' }}>
-                          <button onClick={() => handleOpenEditModal(item)} style={editBtn}><FiEdit2 /></button>
-                          <button onClick={() => handleDeleteItem(item.id)} style={deleteBtn}><FiTrash2 /></button>
+                          {can('marketing', 'content', 'edit') && (<button onClick={() => handleOpenEditModal(item)} style={editBtn}><FiEdit2 /></button>)}
+                          {can('marketing', 'content', 'delete') && (<button onClick={() => handleDeleteItem(item.id)} style={deleteBtn}><FiTrash2 /></button>)}
                         </div>
                       </div>
                     </div>
@@ -584,9 +565,9 @@ export default function MarketingPage() {
                             </span>
                           </td>
                           <td style={tdStyle}>
-                            <button onClick={() => handleToggleCouponStatus(item)} style={{ background: item?.status === 'نشط' ? '#b45309' : '#065f46', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 'bold' }}>
+                            {can('marketing', 'coupons', 'edit') && (<button onClick={() => handleToggleCouponStatus(item)} style={{ background: item?.status === 'نشط' ? '#b45309' : '#065f46', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 'bold' }}>
                               {item?.status === 'نشط' ? 'إيقاف الكوبون ⏹️' : 'تنشيط الكوبون ▶️'}
-                            </button>
+                            </button>)}
                           </td>
                         </tr>
                       ))}

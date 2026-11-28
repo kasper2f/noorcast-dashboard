@@ -1,8 +1,10 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
-import { getOrders, getHRPayrollSheet, getHRActionLogs, nominateEmployeeForExcellence, addHREntryToSheet } from '@/services/dbService';
+import { getOrders, getHREmployeesSheet, getHRActionLogs, nominateEmployeeForExcellence, addHREntryToSheet, updateEmployeeStatusInSheet } from '@/services/dbService';
 import { FiSearch, FiRefreshCw, FiStar, FiEdit2, FiSave } from 'react-icons/fi';
 
 export default function HRPage() {
+  const { can } = usePermissions();
   const [employees, setEmployees] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('الكل');
@@ -22,7 +24,7 @@ export default function HRPage() {
       setLoading(true);
 
       const [sheetData, orders] = await Promise.all([
-        getHRPayrollSheet(),
+        getHREmployeesSheet(),
         getOrders().catch(() => [])
       ]);
 
@@ -122,7 +124,7 @@ export default function HRPage() {
 
   // فتح نافذة التعديل وتعبئة البيانات الحالية للموظف
   const handleOpenEditModal = (emp: any) => {
-    setEditingEmployee({ ...emp });
+    setEditingEmployee({ ...emp, originalStatus: emp.status });
     setIsModalOpen(true);
   };
 
@@ -153,6 +155,7 @@ export default function HRPage() {
       };
 
       await addHREntryToSheet(payload);
+      if (editingEmployee.originalStatus !== editingEmployee.status && can('hr', 'employees', 'approve')) await updateEmployeeStatusInSheet(editingEmployee.username, editingEmployee.status);
       setIsModalOpen(false);
       setEditingEmployee(null);
       alert("تم تحديث بيانات الموظف وحفظها في قوقل شيت بنجاح! 🚀✅");
@@ -213,7 +216,7 @@ export default function HRPage() {
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: 'bold', background: 'rgba(56, 189, 248, 0.15)', padding: '4px 10px', borderRadius: '6px' }}>@{emp.username}</span>
-                  <button onClick={() => handleOpenEditModal(emp)} style={iconEditBtn} title="تعديل بيانات الموظف"><FiEdit2 /></button>
+                  {can('hr', 'employees', 'edit') && (<button onClick={() => handleOpenEditModal(emp)} style={iconEditBtn} title="تعديل بيانات الموظف"><FiEdit2 /></button>)}
                 </div>
               </div>
 
@@ -245,12 +248,12 @@ export default function HRPage() {
               </div>
 
               <div style={{ display: 'flex', gap: '8px', marginTop: '15px', borderTop: '1px solid #334155', paddingTop: '12px' }}>
-                <button 
-                  onClick={() => handleNominateExcellence(emp)} 
+                {(can('hr', 'performance', 'create')) && (<button
+                  onClick={() => handleNominateExcellence(emp)}
                   style={{ width: '100%', background: 'rgba(6, 95, 70, 0.2)', color: '#4ade80', border: '1px solid rgba(74, 222, 128, 0.3)', padding: '10px', borderRadius: '8px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                 >
                   <FiStar /> ترشيح للتميز
-                </button>
+                </button>)}
               </div>
             </div>
           ))
@@ -278,12 +281,12 @@ export default function HRPage() {
             <input style={inputStyle} value={editingEmployee.role} onChange={e => setEditingEmployee({...editingEmployee, role: e.target.value})} required />
 
             <label style={labelStyle}>حالة الدوام / العمل:</label>
-            <select style={inputStyle} value={editingEmployee.status} onChange={e => setEditingEmployee({...editingEmployee, status: e.target.value})}>
+            {can('hr', 'employees', 'approve') ? (<select style={inputStyle} value={editingEmployee.status} onChange={e => setEditingEmployee({...editingEmployee, status: e.target.value})}>
               <option value="نشط ومتواجد بالخدمة">🟢 نشط ومتواجد بالخدمة</option>
               <option value="في إجازة 🌴">🌴 في إجازة</option>
               <option value="إجازة مرضية 🏥">🏥 إجازة مرضية</option>
               <option value="منتهي الخدمة 📄">📄 منتهي الخدمة / استقالة</option>
-            </select>
+            </select>) : <p style={{ color: '#64748b', margin: '8px 0 14px' }}>الحالة الحالية: {editingEmployee.status}</p>}
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end' }}>
               <button type="submit" style={primaryBtn} disabled={isSubmitting}>

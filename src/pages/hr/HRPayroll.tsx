@@ -1,8 +1,10 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
-import { getHRPayrollSheet, getHRActionLogs, addHREntryToSheet, saveExpenseToSheet } from '@/services/dbService';
+import { getHRPayrollSheet, getHRActionLogs, savePayrollEntryToSheet, deletePayrollEntryFromSheet, saveExpenseToSheet } from '@/services/dbService';
 import { FiPlus, FiSave, FiTrash2, FiRefreshCw, FiDollarSign, FiDownload } from 'react-icons/fi';
 
 export default function HRPayroll() {
+  const { can } = usePermissions();
   const [payrollData, setPayrollData] = useState<any[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<any>(null);
@@ -88,7 +90,7 @@ export default function HRPayroll() {
 
   const handleMigrateSingleEmployee = async (p: any) => {
     if (!confirm(`هل أنت متأكد من ترحيل راتب الموظف (${p.name}) بمبلغ ${cleanPrice(p.netSalary).toLocaleString()} ر.س إلى المصروفات السحابية؟`)) return;
-    
+
     setIsSubmitting(true);
     try {
       const expenseId = `HR-EXP-${p.id}-${Date.now()}`;
@@ -192,7 +194,7 @@ export default function HRPayroll() {
     };
 
     try {
-      await addHREntryToSheet(entryToSave);
+      await savePayrollEntryToSheet(entryToSave);
       setIsModalOpen(false);
       setEditingEntry(null);
       alert("تم حفظ وتحديث بيانات الموظف سحابياً بنجاح! ✅");
@@ -205,9 +207,13 @@ export default function HRPayroll() {
     }
   };
 
-  const deleteEntry = (id: any) => {
-    if (confirm("هل أنت متأكد من حذف هذا السجل؟")) {
-      setPayrollData(payrollData.filter((p: any) => p.id !== id));
+  const deleteEntry = async (id: any) => {
+    if (!confirm("هل أنت متأكد من حذف هذا السجل؟")) return;
+    try {
+      await deletePayrollEntryFromSheet(String(id));
+      setPayrollData((current) => current.filter((p: any) => p.id !== id));
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'تعذر حذف سجل الرواتب.');
     }
   };
 
@@ -215,7 +221,7 @@ export default function HRPayroll() {
 
   return (
     <div style={{ padding: '32px', background: '#0f172a', minHeight: '100vh', color: 'white', fontFamily: 'Cairo, sans-serif', boxSizing: 'border-box' }}>
-      
+
       {/* حقن قواعد الاستجابة الذكية (Media Queries) للعرض المزدوج */}
       <style>{`
         @media (max-width: 900px) {
@@ -233,18 +239,18 @@ export default function HRPayroll() {
           <h1 style={{ margin: 0, fontSize: '1.85rem', fontWeight: 'bold' }}>مسير الرواتب والحوكمة المالية المطور 💰</h1>
           <p style={{ color: '#94a3b8', fontSize: '0.95rem', margin: '6px 0 0 0' }}>إدارة الرواتب وترحيلها سحابياً إلى مسجل المصروفات</p>
         </div>
-        
+
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
           <button onClick={loadHRAndActionsFromCloud} style={secondaryBtn} disabled={isSubmitting}><FiRefreshCw style={{ marginLeft: '5px' }} /> مزامنة وتحديث 🔄</button>
-          <button onClick={handleExportToExcel} style={{ background: '#0284c7', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center' }}>
+          {can('hr', 'payroll', 'export') && (<button onClick={handleExportToExcel} style={{ background: '#0284c7', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center' }}>
             <FiDownload style={{ marginLeft: '5px' }} /> تحميل Excel 📊
-          </button>
-          <button onClick={handleMigratePayrollToExpenses} style={{ background: '#10b981', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center' }} disabled={isSubmitting}>
+          </button>)}
+          {(can('finance', 'expenses', 'create') || can('finance', 'expenses', 'edit')) && (<button onClick={handleMigratePayrollToExpenses} style={{ background: '#10b981', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center' }} disabled={isSubmitting}>
             <FiDollarSign style={{ marginLeft: '5px' }} /> {isSubmitting ? 'جاري الترحيل...' : 'ترحيل كل الرواتب للمصروفات 📤'}
-          </button>
-          <button onClick={() => { setEditingEntry({ name: '', username: '', email: '', role: '', salary: 0, projectBonus: 0, netSalary: 0, dueDate: new Date().toISOString().split('T')[0], billingCycle: 'شهري' }); setIsModalOpen(true); }} style={primaryBtn} disabled={isSubmitting}>
+          </button>)}
+          {can('hr', 'payroll', 'create') && can('hr', 'employees', 'create') && (<button onClick={() => { setEditingEntry({ name: '', username: '', email: '', role: '', salary: 0, projectBonus: 0, netSalary: 0, dueDate: new Date().toISOString().split('T')[0], billingCycle: 'شهري' }); setIsModalOpen(true); }} style={primaryBtn} disabled={isSubmitting}>
             <FiPlus style={{ marginLeft: '5px' }} /> إضافة موظف جديد
-          </button>
+          </button>)}
         </div>
       </div>
 
@@ -284,21 +290,21 @@ export default function HRPayroll() {
                       </td>
                       <td style={{ ...tdStyle, color: '#f59e0b', fontWeight: 'bold', fontSize: '0.85rem' }}>{formatDate(p.dueDate)}</td>
                       <td style={{ ...tdStyle, fontWeight: 'bold', color: '#4ade80', fontSize: '1rem' }}>{cleanPrice(p.netSalary).toLocaleString()} ر.س</td>
-                      
+
                       <td style={tdStyle}>
-                        <button 
-                          onClick={() => handleMigrateSingleEmployee(p)} 
+                        {(can('finance', 'expenses', 'create') || can('finance', 'expenses', 'edit')) && (<button
+                          onClick={() => handleMigrateSingleEmployee(p)}
                           style={smallMigrateBtn}
                           disabled={isSubmitting}
                         >
                           ترحيل
-                        </button>
+                        </button>)}
                       </td>
 
                       <td style={tdStyle}>
                         <div style={{ display: 'flex', gap: '8px' }}>
-                          <button onClick={() => { setEditingEntry(p); setIsModalOpen(true); }} style={actionIconBtn} title="تعديل">✏️</button>
-                          <button onClick={() => deleteEntry(p.id)} style={{ ...actionIconBtn, background: '#ef4444', color: 'white' }} title="حذف"><FiTrash2 /></button>
+                          {can('hr', 'payroll', 'edit') && (<button onClick={() => { setEditingEntry(p); setIsModalOpen(true); }} style={actionIconBtn} title="تعديل">✏️</button>)}
+                          {can('hr', 'payroll', 'delete') && (<button onClick={() => deleteEntry(p.id)} style={{ ...actionIconBtn, background: '#ef4444', color: 'white' }} title="حذف"><FiTrash2 /></button>)}
                         </div>
                       </td>
                     </tr>
@@ -317,7 +323,7 @@ export default function HRPayroll() {
             {payrollData.length > 0 ? (
               payrollData.map((p: any) => (
                 <div key={p.id} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)', color: 'white' }}>
-                  
+
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontWeight: 'bold', fontSize: '1.05rem', color: '#f8fafc' }}>{p.name}</span>
                     <span style={{ color: '#38bdf8', fontSize: '0.85rem', fontWeight: 'bold' }}>@{p.username || '-'}</span>
@@ -339,15 +345,15 @@ export default function HRPayroll() {
 
                   {/* أزرار الترحيل والإجراءات */}
                   <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                    <button onClick={() => handleMigrateSingleEmployee(p)} style={{ ...smallMigrateBtn, flex: 1, padding: '10px', fontSize: '0.85rem', textAlign: 'center' }} disabled={isSubmitting}>
+                    {(can('finance', 'expenses', 'create') || can('finance', 'expenses', 'edit')) && (<button onClick={() => handleMigrateSingleEmployee(p)} style={{ ...smallMigrateBtn, flex: 1, padding: '10px', fontSize: '0.85rem', textAlign: 'center' }} disabled={isSubmitting}>
                       📤 ترحيل للمصروفات
-                    </button>
-                    <button onClick={() => { setEditingEntry(p); setIsModalOpen(true); }} style={{ ...actionIconBtn, padding: '8px 12px', background: '#334155', color: '#38bdf8' }} title="تعديل">
+                    </button>)}
+                    {can('hr', 'payroll', 'edit') && (<button onClick={() => { setEditingEntry(p); setIsModalOpen(true); }} style={{ ...actionIconBtn, padding: '8px 12px', background: '#334155', color: '#38bdf8' }} title="تعديل">
                       ✏️ تعديل
-                    </button>
-                    <button onClick={() => deleteEntry(p.id)} style={{ ...actionIconBtn, padding: '8px 12px', background: '#ef4444', color: 'white' }} title="حذف">
+                    </button>)}
+                    {can('hr', 'payroll', 'delete') && (<button onClick={() => deleteEntry(p.id)} style={{ ...actionIconBtn, padding: '8px 12px', background: '#ef4444', color: 'white' }} title="حذف">
                       <FiTrash2 />
-                    </button>
+                    </button>)}
                   </div>
 
                 </div>
@@ -365,21 +371,21 @@ export default function HRPayroll() {
         <div style={modalOverlay}>
           <div style={modalStyle}>
             <h2 style={{ color: '#1e293b', marginBottom: '20px', fontSize: '1.2rem' }}>{editingEntry.employeeId || editingEntry.id ? '✏️ تعديل بيانات الموظف' : '➕ إضافة موظف جديد'}</h2>
-            
+
             <div style={fieldGroup}><label style={labelStyle}>الاسم الكامل *</label><input style={inputStyle} value={editingEntry.name} onChange={e => setEditingEntry({...editingEntry, name: e.target.value})} /></div>
-            
+
             <div style={rowStyle}>
               <div style={fieldGroup}><label style={labelStyle}>معرف الـ CRM *</label><input style={inputStyle} placeholder="مثل: احمد" value={editingEntry.username || ''} onChange={e => setEditingEntry({...editingEntry, username: e.target.value})} /></div>
               <div style={fieldGroup}><label style={labelStyle}>البريد الإلكتروني *</label><input style={inputStyle} placeholder="example@domain.com" value={editingEntry.email || ''} onChange={e => setEditingEntry({...editingEntry, email: e.target.value})} /></div>
             </div>
 
             <div style={fieldGroup}><label style={labelStyle}>المسمى الوظيفي *</label><input style={inputStyle} value={editingEntry.role} onChange={e => setEditingEntry({...editingEntry, role: e.target.value})} /></div>
-            
+
             <div style={rowStyle}>
               <div style={fieldGroup}><label style={labelStyle}>الراتب الأساسي (ر.س)</label><input type="number" style={inputStyle} value={editingEntry.salary} onChange={e => setEditingEntry({...editingEntry, salary: e.target.value})} /></div>
               <div style={fieldGroup}><label style={labelStyle}>نسبة الأرباح (%)</label><input type="number" style={inputStyle} value={editingEntry.projectBonus} onChange={e => setEditingEntry({...editingEntry, projectBonus: e.target.value})} /></div>
             </div>
-            
+
             <div style={rowStyle}>
               <div style={fieldGroup}>
                 <label style={labelStyle}>دورية السداد:</label>
@@ -398,7 +404,7 @@ export default function HRPayroll() {
             </div>
 
             <div style={{ marginTop: '20px', display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              <button onClick={handleSave} style={primaryBtn} disabled={isSubmitting}><FiSave /> {isSubmitting ? 'جاري الحفظ...' : 'حفظ التعديلات'}</button>
+              {(editingEntry?.id ? can('hr', 'payroll', 'edit') : can('hr', 'payroll', 'create') && can('hr', 'employees', 'create')) && (<button onClick={handleSave} style={primaryBtn} disabled={isSubmitting}><FiSave /> {isSubmitting ? 'جاري الحفظ...' : 'حفظ التعديلات'}</button>)}
               <button onClick={() => setIsModalOpen(false)} style={secondaryBtn} disabled={isSubmitting}>إلغاء</button>
             </div>
           </div>

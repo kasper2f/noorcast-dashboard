@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getOrders, getHRPayrollSheet, getAuditLogs, nominateEmployeeForExcellence } from '@/services/dbService';
+import { getOrders, getHREmployeesSheet, getAuditLogs, nominateEmployeeForExcellence } from '@/services/dbService';
 import { FiRefreshCw, FiStar, FiAward, FiCheckCircle, FiTrendingUp, FiUsers, FiActivity, FiSearch, FiZap } from 'react-icons/fi';
 
 export default function Performance() {
@@ -19,7 +19,7 @@ export default function Performance() {
     try {
       setLoading(true);
 
-      const sheetData = await getHRPayrollSheet();
+      const sheetData = await getHREmployeesSheet();
       let employeesList = Array.isArray(sheetData) && sheetData.length > 0 ? sheetData : [];
       setTotalActiveEmployees(employeesList.length);
 

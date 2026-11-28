@@ -1,80 +1,93 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth } from '@/firebase/config';
 import { fetchEmployeeByUid } from '@/services/firestore/employees';
-import { endAdminSession, loginAdmin } from '@/services/dbService';
+import { endAdminSession, getPermissionContext, loginAdmin, type AdminPermissionContext } from '@/services/dbService';
 import type { Employee } from '@/types/employee';
 
 interface AuthContextValue {
   user: User | null;
   employee: Employee | null;
   loading: boolean;
-  adminData: { email: string; username: string; role: string } | null;
+  adminData: AdminPermissionContext | null;
   verifyAdminCredentials: (email: string, pass: string) => Promise<boolean>;
   logoutAdmin: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+const SESSION_TOKEN_KEY = 'noorcast_app_session_token';
+const SESSION_PROFILE_KEY = 'noorcast_admin_profile';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [employee, setEmployee] = useState<Employee | null>(null);
-  const [adminData, setAdminData] = useState<{ email: string; username: string; role: string } | null>(null);
+  const [adminData, setAdminData] = useState<AdminPermissionContext | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Remove credentials and finance snapshots written by the previous client-side login flow.
     localStorage.removeItem('noorcast_admin_session');
-    localStorage.removeItem('noorcast_cache_Admins');
-    localStorage.removeItem('noorcast_cache_InvoicesSheet');
-    localStorage.removeItem('noorcast_cache_IncomingBillsSheet');
-    localStorage.removeItem('noorcast_cache_ExpensesSheet');
-    localStorage.removeItem('noorcast_cache_CompanyProfile');
     localStorage.removeItem('noorcast_company_profile');
+    localStorage.removeItem('hr-payroll-data');
+    localStorage.removeItem('currentUser');
+    localStorage.removeItem('adminUser');
+    localStorage.removeItem('userEmail');
+    [
+      'Orders', 'Projects', 'Tasks', 'HR', 'Expenses', 'FixedExpenses', 'Investors', 'AuditLogs',
+      'HRActionLogs', 'FreelanceSheet', 'FreelanceFinance', 'InvoicesSheet', 'IncomingBillsSheet',
+      'CompanyProfile', 'ClientContracts', 'EmployeeContracts', 'FreelancerContracts',
+      'GeneralDocuments', 'MarketingSocial', 'Quotes'
+    ].forEach((sheet) => localStorage.removeItem(`noorcast_cache_${sheet}`));
 
-    const savedToken = sessionStorage.getItem('noorcast_app_session_token');
-    const savedAdmin = sessionStorage.getItem('noorcast_admin_profile');
-    if (savedToken && savedAdmin) {
-      try {
-        setAdminData(JSON.parse(savedAdmin));
-      } catch {
-        sessionStorage.removeItem('noorcast_app_session_token');
-        sessionStorage.removeItem('noorcast_admin_profile');
-      }
+    let alive = true;
+    let authReady = false;
+    let permissionReady = false;
+    const finishLoading = () => {
+      if (alive && authReady && permissionReady) setLoading(false);
+    };
+
+    const token = sessionStorage.getItem(SESSION_TOKEN_KEY);
+    if (token) {
+      void getPermissionContext().then((context) => {
+        if (!alive) return;
+        sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(context));
+        setAdminData(context);
+      }).catch(() => {
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        sessionStorage.removeItem(SESSION_PROFILE_KEY);
+        if (alive) setAdminData(null);
+      }).finally(() => {
+        permissionReady = true;
+        finishLoading();
+      });
     } else {
-      sessionStorage.removeItem('noorcast_app_session_token');
-      sessionStorage.removeItem('noorcast_admin_profile');
+      sessionStorage.removeItem(SESSION_PROFILE_KEY);
+      permissionReady = true;
     }
 
-    // 2. الاستماع لحالة Firebase Auth
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
-
-      if (firebaseUser) {
-        const employeeData = await fetchEmployeeByUid(firebaseUser.uid);
-        setEmployee(employeeData);
-      } else {
+      try {
+        setEmployee(firebaseUser ? await fetchEmployeeByUid(firebaseUser.uid) : null);
+      } catch (error) {
+        console.error('تعذر تحميل ملف الموظف:', error);
         setEmployee(null);
+      } finally {
+        authReady = true;
+        finishLoading();
       }
-
-      setLoading(false);
     });
 
-    return unsubscribe;
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
   }, []);
 
-  // Credentials are checked by Apps Script; the browser receives only a short-lived session token.
   const verifyAdminCredentials = async (email: string, pass: string): Promise<boolean> => {
     try {
       const session = await loginAdmin(email, pass);
-      sessionStorage.setItem('noorcast_app_session_token', session.token);
-      sessionStorage.setItem('noorcast_admin_profile', JSON.stringify(session.user));
+      sessionStorage.setItem(SESSION_TOKEN_KEY, session.token);
+      sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(session.user));
       setAdminData(session.user);
       return true;
     } catch (error) {
@@ -83,26 +96,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  // دالة تسجيل الخروج للمشرف
   const logoutAdmin = () => {
-    const token = sessionStorage.getItem('noorcast_app_session_token');
+    const token = sessionStorage.getItem(SESSION_TOKEN_KEY);
     if (token) void endAdminSession(token);
     setAdminData(null);
-    sessionStorage.removeItem('noorcast_app_session_token');
-    sessionStorage.removeItem('noorcast_admin_profile');
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    sessionStorage.removeItem(SESSION_PROFILE_KEY);
   };
 
-  return (
-    <AuthContext.Provider value={{ user, employee, loading, adminData, verifyAdminCredentials, logoutAdmin }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={{ user, employee, loading, adminData, verifyAdminCredentials, logoutAdmin }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuthContext() {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuthContext must be used within AuthProvider');
-  }
+  if (!context) throw new Error('useAuthContext must be used within AuthProvider');
   return context;
 }

@@ -3,9 +3,10 @@ function doGet(e) {
   if (action === 'getAdmins') {
     return jsonResponse_({ ok: false, error: 'Direct admin-list access is disabled.' });
   }
-  if (isPrivateReadAction_(action)) {
+  var readPermission = permissionForReadAction_(action);
+  if (readPermission) {
     var session = getAdminSession_(e.parameter.authToken || '');
-    if (!session || !canAccessPrivateRead_(session.role, action)) {
+    if (!session || !canUserPerformPermission_(session.email, readPermission.department, readPermission.resource, readPermission.action)) {
       return jsonResponse_({ ok: false, error: 'غير مصرح. سجّل الدخول مجددًا.' });
     }
   }
@@ -156,15 +157,6 @@ function doGet(e) {
     }
   }
 
-  else if (action === 'getAdmins') {
-    var sheet = ss.getSheetByName('Admins');
-    if (sheet) {
-      var rows = sheet.getDataRange().getValues();
-      for (var i = 1; i < rows.length; i++) {
-        data.push({ email: rows[i][0], password: rows[i][1] });
-      }
-    }
-  }
 
  else if (action === 'getExpenses') {
     var sheet = ss.getSheetByName('Expenses');
@@ -202,11 +194,17 @@ function doGet(e) {
     if (sheet) {
       var rows = sheet.getDataRange().getValues();
       for (var i = 1; i < rows.length; i++) {
-        data.push({ 
-          employeeId: rows[i][0], name: rows[i][1], position: rows[i][2], salary: rows[i][3], 
-          projectBonus: rows[i][4], netSalary: rows[i][5], billingCycle: rows[i][6], dueDate: rows[i][7], 
-          email: rows[i][8], username: rows[i][9], status: rows[i][10], joinDate: rows[i][11] 
-        });
+        data.push({ employeeId: rows[i][0], name: rows[i][1], position: rows[i][2], email: rows[i][8], username: rows[i][9], status: rows[i][10], joinDate: rows[i][11] });
+      }
+    }
+  }
+
+  else if (action === 'getPayroll') {
+    var sheet = ss.getSheetByName('HR_Payroll');
+    if (sheet) {
+      var rows = sheet.getDataRange().getValues();
+      for (var i = 1; i < rows.length; i++) {
+        data.push({ employeeId: rows[i][0], name: rows[i][1], position: rows[i][2], salary: rows[i][3], projectBonus: rows[i][4], netSalary: rows[i][5], billingCycle: rows[i][6], dueDate: rows[i][7], email: rows[i][8], username: rows[i][9], status: rows[i][10], joinDate: rows[i][11] });
       }
     }
   }
@@ -487,10 +485,24 @@ function doPostInternal_(e) {
 
   if (data.action === 'loginAdmin') return loginAdmin_(data.email, data.password);
   if (data.action === 'logoutAdmin') return logoutAdmin_(data.authToken);
+  if (data.action === 'getPermissionContext' || data.action === 'getAccessControlData') {
+    var contextSession = getAdminSession_(data.authToken);
+    if (!contextSession) return jsonResponse_({ ok: false, error: 'الجلسة غير صالحة.' });
+    return data.action === 'getPermissionContext' ? getPermissionContextResponse_(contextSession) : accessControlData_(contextSession);
+  }
+  if (data.action === 'saveUserPermission' || data.action === 'saveUser' || data.action === 'saveRole' || data.action === 'saveRolePermission') {
+    var managementSession = getAdminSession_(data.authToken);
+    if (!managementSession) return jsonResponse_({ ok: false, error: 'الجلسة غير صالحة.' });
+    if (data.action === 'saveUserPermission') return saveUserPermission_(managementSession, data);
+    if (data.action === 'saveUser') return saveUser_(managementSession, data);
+    if (data.action === 'saveRole') return saveRole_(managementSession, data);
+    return saveRolePermission_(managementSession, data);
+  }
   if (data.action === 'getPrivateSheet') {
     var readerSession = getAdminSession_(data.authToken);
     var resource = String(data.resource || '');
-    if (!readerSession || !isPrivateReadAction_(resource) || !canAccessPrivateRead_(readerSession.role, resource)) {
+    var readPermission = permissionForReadAction_(resource);
+    if (!readerSession || !readPermission || !canUserPerformPermission_(readerSession.email, readPermission.department, readPermission.resource, readPermission.action)) {
       return jsonResponse_({ ok: false, error: 'غير مصرح. سجّل الدخول مجددًا.' });
     }
     var output = doGet({ parameter: { action: resource, authToken: data.authToken } });
@@ -499,31 +511,40 @@ function doPostInternal_(e) {
     return jsonResponse_({ ok: true, data: privateData });
   }
 
-  if (isProtectedWriteAction_(data.action)) {
+  var requiredWritePermission = permissionForWriteAction_(data.action, data);
+  if (requiredWritePermission) {
     var writeSession = getAdminSession_(data.authToken);
-    if (!writeSession || !canPerformProtectedWrite_(writeSession.role, data.action)) {
+    if (!writeSession || !canUserPerformPermission_(writeSession.email, requiredWritePermission.department, requiredWritePermission.resource, requiredWritePermission.action)) {
       return jsonResponse_({ ok: false, error: 'غير مصرح. سجّل الدخول مجددًا.' });
     }
+    var permissionChecks = [requiredWritePermission].concat(requiredWritePermission.additionalPermissions || []);
+    var hasAllWritePermissions = permissionChecks.every(function (permission) { return canUserPerformPermission_(writeSession.email, permission.department, permission.resource, permission.action); });
+    if (!hasAllWritePermissions) return jsonResponse_({ ok: false, error: 'غير مصرح. سجّل الدخول مجددًا.' });
     data._actorEmail = writeSession.email;
+    data.lastContactedBy = writeSession.email;
   }
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   
+  if (data.action === 'saveFCMToken') {
+    var fcmToken = String(data.token || '').trim();
+    if (!fcmToken) return jsonResponse_({ ok: false, error: 'رمز الإشعار غير صالح.' });
+    var fcmSheet = ss.getSheetByName('FCMTokens');
+    if (!fcmSheet) fcmSheet = ss.insertSheet('FCMTokens');
+    var fcmColumns = ensureHeaders_(fcmSheet, ['email', 'token', 'timestamp']);
+    var fcmRow = findRowByValue_(fcmSheet, 'email', data._actorEmail);
+    var fcmValues = fcmRow > 0 ? fcmSheet.getRange(fcmRow, 1, 1, fcmSheet.getLastColumn()).getValues()[0] : new Array(fcmSheet.getLastColumn()).fill('');
+    fcmValues[fcmColumns.email] = data._actorEmail;
+    fcmValues[fcmColumns.token] = fcmToken;
+    fcmValues[fcmColumns.timestamp] = new Date();
+    if (fcmRow > 0) fcmSheet.getRange(fcmRow, 1, 1, fcmSheet.getLastColumn()).setValues([fcmValues]);
+    else fcmSheet.appendRow(fcmValues);
+    return jsonResponse_({ ok: true });
+  }
   if (data.type === 'AUDIT_LOG') {
-    var auditSheet = ss.getSheetByName('AuditLogs');
-    if (!auditSheet) {
-      auditSheet = ss.insertSheet('AuditLogs');
-      auditSheet.appendRow(['Timestamp', 'UserEmail', 'Username', 'Action', 'Target', 'Details']);
-    }
-    auditSheet.appendRow([
-      data.timestamp || new Date(), 
-      data.adminEmail || 'system@noorcast.sa', 
-      data.username || 'System', 
-      data.action || 'UPDATE', 
-      data.target || 'General', 
-      data.details || ''
-    ]);
-    return ContentService.createTextOutput(JSON.stringify({ status: "success" })).setMimeType(ContentService.MimeType.JSON);
+    var auditSession = getAdminSession_(data.authToken);
+    if (!auditSession) return jsonResponse_({ ok: false, error: 'الجلسة غير صالحة.' });
+    return safeAuditLog_(auditSession, data);
   }
   
   // 👇 الكود المضاف الخاص بحفظ بيانات الشركة سحابياً 👇
@@ -565,7 +586,7 @@ function doPostInternal_(e) {
         data.whatsapp, data.socials, data.details, 'جديد', new Date(), 
         data.couponCode || 'لا يوجد', data.discountAmount || '0 ر.س',
         data.freelancerName || 'لا يوجد', data.projectImageUrl || 'لا يوجد',
-        data.lastContactedBy || 'النظام', data.notes || 'لا توجد ملاحظات سابقة'
+        'النظام', data.notes || 'لا توجد ملاحظات سابقة'
       ]);
 
       // 2. إرسال إشعار فوري على الإيميل
@@ -782,16 +803,61 @@ else if (data.action === 'contact') {
     }
   }
 
-  else if (data.action === 'addHR') {
+  else if (data.action === 'addHR' || data.action === 'savePayrollEntry') {
     var hrSheet = ss.getSheetByName('HR_Payroll');
     if (hrSheet) {
-      hrSheet.appendRow([
-        data.id || new Date().getTime(), data.name || '', data.role || '', data.salary || 0,
-        data.projectBonus || 0, data.netSalary || 0, data.billingCycle || 'شهري', data.dueDate || '',
-        data.email || '', data.username || '', data.status || 'نشط ومتواجد بالخدمة', new Date()
-      ]);
+      var hrId = data.id || new Date().getTime();
+      var hrRowIndex = -1;
+      var hrRows = hrSheet.getDataRange().getValues();
+      for (var hrIndex = 1; hrIndex < hrRows.length; hrIndex++) {
+        if (String(hrRows[hrIndex][0]) === String(hrId)) { hrRowIndex = hrIndex + 1; break; }
+      }
+      var hrValues = hrRowIndex > 0
+        ? hrSheet.getRange(hrRowIndex, 1, 1, Math.max(12, hrSheet.getLastColumn())).getValues()[0]
+        : new Array(Math.max(12, hrSheet.getLastColumn())).fill('');
+      hrValues[0] = hrId;
+      if (data.action === 'addHR' && hrRowIndex > 0) {
+        hrValues[1] = data.name || '';
+        hrValues[2] = data.role || '';
+        hrValues[8] = data.email || '';
+        hrValues[9] = data.username || '';
+      } else if (data.action === 'savePayrollEntry' && hrRowIndex > 0) {
+        hrValues[3] = data.salary || 0;
+        hrValues[4] = data.projectBonus || 0;
+        hrValues[5] = data.netSalary || 0;
+        hrValues[6] = data.billingCycle || 'شهري';
+        hrValues[7] = data.dueDate || '';
+      } else {
+        hrValues[1] = data.name || '';
+        hrValues[2] = data.role || '';
+        hrValues[3] = data.salary || 0;
+        hrValues[4] = data.projectBonus || 0;
+        hrValues[5] = data.netSalary || 0;
+        hrValues[6] = data.billingCycle || 'شهري';
+        hrValues[7] = data.dueDate || '';
+        hrValues[8] = data.email || '';
+        hrValues[9] = data.username || '';
+        hrValues[10] = data.status || 'نشط ومتواجد بالخدمة';
+      }
+      hrValues[11] = new Date();
+      if (hrRowIndex > 0) hrSheet.getRange(hrRowIndex, 1, 1, hrValues.length).setValues([hrValues]);
+      else hrSheet.appendRow(hrValues);
     }
-  } 
+  }
+
+  else if (data.action === 'deletePayrollEntry') {
+    var payrollSheet = ss.getSheetByName('HR_Payroll');
+    if (!payrollSheet) return jsonResponse_({ ok: false, error: 'لم يتم العثور على سجل الرواتب.' });
+    var payrollRows = payrollSheet.getDataRange().getValues();
+    for (var payrollIndex = 1; payrollIndex < payrollRows.length; payrollIndex++) {
+      if (String(payrollRows[payrollIndex][0]) === String(data.id || '')) {
+        payrollSheet.deleteRow(payrollIndex + 1);
+        safeAuditLog_(writeSession, { action: 'DELETE_PAYROLL_RECORD', target: String(data.id || ''), details: 'تم حذف سجل رواتب' });
+        return jsonResponse_({ ok: true });
+      }
+    }
+    return jsonResponse_({ ok: false, error: 'لم يتم العثور على سجل الرواتب.' });
+  }
   else if (data.action === 'updateHRStatus') {
     var hrSheet = ss.getSheetByName('HR_Payroll');
     if (hrSheet) {
@@ -814,6 +880,19 @@ else if (data.action === 'contact') {
     }
     var actionId = 'ACT-' + Math.floor(100000 + Math.random() * 900000);
     hrActionSheet.appendRow([actionId, data.employeeUsername || '', data.actionType || '', data.amount || 0, data.reason || '', new Date(), 'معتمد 🟢']);
+  }
+  else if (data.action === 'deleteHRAction') {
+    var hrActionSheet = ss.getSheetByName('hr_actions');
+    if (!hrActionSheet) return jsonResponse_({ ok: false, error: 'لم يتم العثور على السجل.' });
+    var rows = hrActionSheet.getDataRange().getValues();
+    var requestedActionId = String(data.actionId || '');
+    for (var i = 1; i < rows.length; i++) {
+      if (String(rows[i][0]) === requestedActionId) {
+        hrActionSheet.deleteRow(i + 1);
+        return jsonResponse_({ ok: true });
+      }
+    }
+    return jsonResponse_({ ok: false, error: 'لم يتم العثور على السجل.' });
   } 
   else if (data.action === 'addExpense') {
     var expSheet = ss.getSheetByName('Expenses');
@@ -857,13 +936,14 @@ else if (data.action === 'contact') {
         break;
       }
     }
+    var preservedPayoutStatus = rowIndex > 0 ? rows[rowIndex - 1][5] : 'جاهز للصرف';
     var rowData = [
       data.investorId,
       data.name || '',
       data.ownershipPercentage || 0,
       data.investedAmount || 0,
       data.payoutCycle || 'ربع سنوي',
-      data.payoutStatus || 'جاهز للصرف',
+      preservedPayoutStatus || 'جاهز للصرف',
       data.notes || '-'
     ];
     if (rowIndex > -1) {
@@ -873,6 +953,35 @@ else if (data.action === 'contact') {
     }
   }
 
+  else if (data.action === 'updateInvestorPayoutStatus') {
+    var payoutSheet = ss.getSheetByName('Investors');
+    var allowedPayoutStatuses = ['جاهز للصرف', 'تم التحويل', 'معلق / إعادة استثمار'];
+    var requestedPayoutStatus = String(data.payoutStatus || '');
+    if (!payoutSheet || allowedPayoutStatuses.indexOf(requestedPayoutStatus) < 0) return jsonResponse_({ ok: false, error: 'حالة الصرف غير صالحة.' });
+    var payoutRows = payoutSheet.getDataRange().getValues();
+    for (var payoutIndex = 1; payoutIndex < payoutRows.length; payoutIndex++) {
+      if (String(payoutRows[payoutIndex][0]) === String(data.investorId || '')) {
+        payoutSheet.getRange(payoutIndex + 1, 6).setValue(requestedPayoutStatus);
+        safeAuditLog_(writeSession, { action: 'UPDATE_INVESTOR_PAYOUT_STATUS', target: String(data.investorId), details: requestedPayoutStatus });
+        return jsonResponse_({ ok: true });
+      }
+    }
+    return jsonResponse_({ ok: false, error: 'لم يتم العثور على المستثمر.' });
+  }
+
+  else if (data.action === 'deleteInvestor') {
+    var deleteInvestorSheet = ss.getSheetByName('Investors');
+    if (!deleteInvestorSheet) return jsonResponse_({ ok: false, error: 'لم يتم العثور على المستثمر.' });
+    var deleteInvestorRows = deleteInvestorSheet.getDataRange().getValues();
+    for (var deleteInvestorIndex = 1; deleteInvestorIndex < deleteInvestorRows.length; deleteInvestorIndex++) {
+      if (String(deleteInvestorRows[deleteInvestorIndex][0]) === String(data.investorId || '')) {
+        deleteInvestorSheet.deleteRow(deleteInvestorIndex + 1);
+        safeAuditLog_(writeSession, { action: 'DELETE_INVESTOR', target: String(data.investorId), details: 'تم حذف سجل المستثمر' });
+        return jsonResponse_({ ok: true });
+      }
+    }
+    return jsonResponse_({ ok: false, error: 'لم يتم العثور على المستثمر.' });
+  }
   else if (data.action === 'saveFreelance') {
     var fSheet = ss.getSheetByName('Freelance');
     if (!fSheet) {
@@ -1520,86 +1629,52 @@ function headerIndexMap_(headers) {
   return result;
 }
 
-function isPrivateReadAction_(action) {
-  return ['getExpenses', 'getInvestors', 'getInvoices', 'getIncomingBills', 'getCompanyProfile', 'getFreelanceFinance', 'getHR', 'getQuotes', 'getAuditLogs', 'getHRActionLogs'].indexOf(String(action || '')) >= 0;
-}
-
-function isProtectedWriteAction_(action) {
-  return [
-    'saveCompanyProfile', 'addExpense', 'saveInvestor', 'saveInvoice', 'issueInvoice',
-    'updateInvoicePaymentStatus', 'updateInvoiceFile', 'deleteInvoice', 'saveIncomingBill', 'saveQuote', 'deleteQuote',
-    'updateIncomingBillPaymentStatus', 'updateIncomingBillReviewStatus', 'updateIncomingBillFile', 'deleteIncomingBill',
-    'deleteExpense', 'saveFreelanceFinance', 'deleteFreelanceFinance'
-  ].indexOf(String(action || '')) >= 0;
-}
-
-function canAccessPrivateRead_(role, action) {
-  var normalizedRole = String(role || '').toLowerCase();
-  if (normalizedRole === 'admin') return true;
-  return normalizedRole === 'finance' && [
-    'getExpenses', 'getInvestors', 'getInvoices', 'getIncomingBills', 'getCompanyProfile', 'getFreelanceFinance', 'getHR', 'getQuotes'
-  ].indexOf(action) >= 0;
-}
-
-function canPerformProtectedWrite_(role, action) {
-  var normalizedRole = String(role || '').toLowerCase();
-  if (normalizedRole === 'admin') return true;
-  if (normalizedRole !== 'finance') return false;
-  return [
-    'addExpense', 'saveInvestor', 'saveInvoice', 'issueInvoice', 'updateInvoicePaymentStatus',
-    'updateInvoiceFile', 'deleteInvoice', 'saveIncomingBill', 'updateIncomingBillPaymentStatus',
-    'updateIncomingBillReviewStatus', 'updateIncomingBillFile', 'deleteIncomingBill', 'deleteExpense',
-    'saveQuote', 'deleteQuote', 'saveFreelanceFinance', 'deleteFreelanceFinance'
-  ].indexOf(action) >= 0;
-}
+// Permission checks are implemented in the centralized permission engine below.
 
 function loginAdmin_(email, password) {
+  ensurePermissionSchema_();
   var normalizedEmail = String(email || '').trim().toLowerCase();
   var submittedPassword = String(password || '');
   if (!normalizedEmail || !submittedPassword) return jsonResponse_({ ok: false, error: 'بيانات الدخول غير صحيحة.' });
-
   var cache = CacheService.getScriptCache();
   var failureKey = 'admin_login_failures_' + sha256_(normalizedEmail);
   var failures = Number(cache.get(failureKey) || 0);
   if (failures >= 5) return jsonResponse_({ ok: false, error: 'محاولات كثيرة. أعد المحاولة بعد 15 دقيقة.' });
 
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Admins');
-  if (!sheet || sheet.getLastRow() < 2) return failAdminLogin_(cache, failureKey, failures);
-  var rows = sheet.getDataRange().getValues();
-  for (var i = 1; i < rows.length; i++) {
-    var rowEmail = String(rows[i][0] || '').trim().toLowerCase();
-    if (rowEmail !== normalizedEmail) continue;
-
-    var storedPassword = String(rows[i][1] || '');
-    var passwordMatches = false;
-    if (storedPassword.indexOf('sha256$') === 0) {
-      var pieces = storedPassword.split('$');
-      passwordMatches = pieces.length === 3 && sha256_(pieces[1] + submittedPassword) === pieces[2];
-    } else {
-      passwordMatches = storedPassword === submittedPassword || storedPassword.trim() === submittedPassword.trim();
-      if (passwordMatches) {
-        var salt = Utilities.getUuid().replace(/-/g, '');
-        sheet.getRange(i + 1, 2).setValue('sha256$' + salt + '$' + sha256_(salt + submittedPassword));
+  var user = getPermissionUser_(normalizedEmail);
+  if (!user || !user.active) return failAdminLogin_(cache, failureKey, failures);
+  var passwordMatches = false;
+  if (user.passwordHash) {
+    passwordMatches = verifyPasswordHash_(user.passwordHash, submittedPassword);
+  } else {
+    var legacySheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Admins');
+    if (legacySheet && legacySheet.getLastRow() > 1) {
+      var legacyRows = legacySheet.getDataRange().getValues();
+      for (var i = 1; i < legacyRows.length; i++) {
+        if (String(legacyRows[i][0] || '').trim().toLowerCase() !== normalizedEmail) continue;
+        var storedPassword = String(legacyRows[i][1] || '');
+        if (isStoredPasswordHash_(storedPassword)) passwordMatches = verifyPasswordHash_(storedPassword, submittedPassword);
+        else passwordMatches = storedPassword === submittedPassword || storedPassword.trim() === submittedPassword.trim();
+        if (passwordMatches) {
+          var upgradedHash = makePasswordHash_(submittedPassword);
+          storeUserPasswordHash_(user, normalizedEmail, upgradedHash);
+          user.passwordHash = upgradedHash;
+        }
+        break;
       }
     }
-    if (!passwordMatches) return failAdminLogin_(cache, failureKey, failures);
-
-    var role = String(rows[i][2] || 'admin').trim().toLowerCase();
-    if (role !== 'admin' && role !== 'finance') return failAdminLogin_(cache, failureKey, failures);
-    cache.remove(failureKey);
-
-    var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-    var user = {
-      email: normalizedEmail,
-      username: String(rows[i][3] || normalizedEmail.split('@')[0]),
-      role: role
-    };
-    cache.put('admin_session_' + sha256_(token), JSON.stringify(user), 21600);
-    return jsonResponse_({ ok: true, session: { token: token, user: user, expiresInSeconds: 21600 } });
   }
-  return failAdminLogin_(cache, failureKey, failures);
+  if (!passwordMatches) return failAdminLogin_(cache, failureKey, failures);
+  if (!isCurrentPasswordHash_(user.passwordHash)) {
+    var currentPasswordHash = makePasswordHash_(submittedPassword);
+    storeUserPasswordHash_(user, normalizedEmail, currentPasswordHash);
+    user.passwordHash = currentPasswordHash;
+  }
+  cache.remove(failureKey);
+  var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  cache.put('admin_session_' + sha256_(token), JSON.stringify({ email: normalizedEmail }), 21600);
+  return jsonResponse_({ ok: true, session: { token: token, user: permissionContextForUser_(user), expiresInSeconds: 21600 } });
 }
-
 function failAdminLogin_(cache, key, failures) {
   cache.put(key, String(failures + 1), 900);
   return jsonResponse_({ ok: false, error: 'بيانات الدخول غير صحيحة.' });
@@ -1614,11 +1689,19 @@ function logoutAdmin_(token) {
 function getAdminSession_(token) {
   var normalizedToken = String(token || '');
   if (!normalizedToken) return null;
-  var stored = CacheService.getScriptCache().get('admin_session_' + sha256_(normalizedToken));
+  var cache = CacheService.getScriptCache();
+  var stored = cache.get('admin_session_' + sha256_(normalizedToken));
   if (!stored) return null;
-  try { return JSON.parse(stored); } catch (error) { return null; }
+  try {
+    var cachedSession = JSON.parse(stored);
+    var user = getPermissionUser_(cachedSession.email);
+    if (!user || !user.active) {
+      cache.remove('admin_session_' + sha256_(normalizedToken));
+      return null;
+    }
+    return { email: user.email, role: user.roleId, isSuperAdmin: user.isSuperAdmin };
+  } catch (error) { return null; }
 }
-
 function sha256_(value) {
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(value), Utilities.Charset.UTF_8);
   return bytes.map(function (byte) {
@@ -1750,4 +1833,708 @@ function appendBillingAudit_(session, action, target, details) {
     sheet.appendRow(['Timestamp', 'UserEmail', 'Username', 'Action', 'Target', 'Details']);
   }
   sheet.appendRow([new Date(), session.email, session.username || session.email, action, target, details || '']);
+}
+
+
+var PERMISSION_ACTIONS_ = ['view', 'create', 'edit', 'delete', 'approve', 'export', 'manage'];
+var PERMISSION_SCHEMA_READY_ = false;
+var PERMISSION_DATA_CACHE_ = null;
+
+var PERMISSION_CATALOG_ = [
+  ['dashboard', 'dashboard'],
+  ['crm', 'leads'], ['crm', 'clients'], ['crm', 'orders'],
+  ['operations', 'projects'], ['operations', 'tasks'], ['operations', 'freelancers'], ['operations', 'contracts'], ['operations', 'users'],
+  ['finance', 'invoices'], ['finance', 'incomingBills'], ['finance', 'expenses'], ['finance', 'fixedExpenses'], ['finance', 'investors'], ['finance', 'freelanceFinance'], ['finance', 'reports'], ['finance', 'users'],
+  ['hr', 'employees'], ['hr', 'payroll'], ['hr', 'performance'], ['hr', 'contracts'], ['hr', 'users'],
+  ['marketing', 'content'], ['marketing', 'coupons'], ['marketing', 'services'], ['marketing', 'users'],
+  ['sales', 'quotes'], ['sales', 'contracts'], ['sales', 'companyProfile'], ['sales', 'users'],
+  ['governance', 'auditLogs'], ['governance', 'documents'], ['governance', 'permissions']
+];
+
+var READ_PERMISSION_MAP_ = {
+  get: ['crm', 'orders', 'view'],
+  getCompanyProfile: ['sales', 'companyProfile', 'view'],
+  getProjects: ['operations', 'projects', 'view'],
+  getTasks: ['operations', 'tasks', 'view'],
+  getExpenses: ['finance', 'expenses', 'view'],
+  getFixedExpenses: ['finance', 'fixedExpenses', 'view'],
+  getHR: ['hr', 'employees', 'view'],
+  getPayroll: ['hr', 'payroll', 'view'],
+  getInvestors: ['finance', 'investors', 'view'],
+  getAuditLogs: ['governance', 'auditLogs', 'view'],
+  getHRActionLogs: ['hr', 'performance', 'view'],
+  getFreelance: ['operations', 'freelancers', 'view'],
+  getFreelanceFinance: ['finance', 'freelanceFinance', 'view'],
+  getInvoices: ['finance', 'invoices', 'view'],
+  getIncomingBills: ['finance', 'incomingBills', 'view'],
+  getClientContracts: ['sales', 'contracts', 'view'],
+  getEmployeeContracts: ['hr', 'contracts', 'view'],
+  getFreelancerContracts: ['operations', 'contracts', 'view'],
+  getGeneralDocuments: ['governance', 'documents', 'view'],
+  getMarketingSocial: ['marketing', 'content', 'view'],
+  getQuotes: ['sales', 'quotes', 'view']
+};
+
+var WRITE_PERMISSION_MAP_ = {
+  saveCompanyProfile: ['sales', 'companyProfile', 'edit'],
+  saveFCMToken: ['dashboard', 'dashboard', 'view'],
+  update: ['crm', 'orders', 'edit'],
+  saveProject: ['operations', 'projects', 'upsert', 'projects', 'id'],
+  deleteProject: ['operations', 'projects', 'delete'],
+  saveTask: ['operations', 'tasks', 'upsert', 'tasks', 'id'],
+  deleteTask: ['operations', 'tasks', 'delete'],
+  addService: ['marketing', 'services', 'create'],
+  updateService: ['marketing', 'services', 'edit'],
+  deleteService: ['marketing', 'services', 'delete'],
+  addHR: ['hr', 'employees', 'upsert', 'HR_Payroll', 'id'],
+  savePayrollEntry: ['hr', 'payroll', 'upsert', 'HR_Payroll', 'id'],
+  updateHRStatus: ['hr', 'employees', 'approve'],
+  addHRAction: ['hr', 'performance', 'approve'],
+  addExcellenceNomination: ['hr', 'performance', 'create'],
+  addExpense: ['finance', 'expenses', 'upsert', 'Expenses', 'id'],
+  saveInvestor: ['finance', 'investors', 'upsert', 'Investors', 'investorId'],
+  updateInvestorPayoutStatus: ['finance', 'investors', 'approve'],
+  deleteInvestor: ['finance', 'investors', 'delete'],
+  saveFreelance: ['operations', 'freelancers', 'upsert', 'Freelance', 'id'],
+  deleteFreelance: ['operations', 'freelancers', 'delete'],
+  saveFreelanceFinance: ['finance', 'freelanceFinance', 'upsert', 'freelancefinance', 'id'],
+  deleteFreelanceFinance: ['finance', 'freelanceFinance', 'delete'],
+  saveInvoice: ['finance', 'invoices', 'upsert', 'Invoices', 'id'],
+  issueInvoice: ['finance', 'invoices', 'approve'],
+  updateInvoicePaymentStatus: ['finance', 'invoices', 'approve'],
+  updateInvoiceFile: ['finance', 'invoices', 'edit'],
+  saveIncomingBill: ['finance', 'incomingBills', 'upsert', 'IncomingBills', 'id'],
+  updateIncomingBillPaymentStatus: ['finance', 'incomingBills', 'approve'],
+  updateIncomingBillReviewStatus: ['finance', 'incomingBills', 'approve'],
+  updateIncomingBillFile: ['finance', 'incomingBills', 'edit'],
+  deleteIncomingBill: ['finance', 'incomingBills', 'delete'],
+  deleteExpense: ['finance', 'expenses', 'delete'],
+  deleteInvoice: ['finance', 'invoices', 'delete'],
+  saveClientContract: ['sales', 'contracts', 'upsert', 'client_contracts', 'id'],
+  saveEmployeeContract: ['hr', 'contracts', 'upsert', 'employee_contracts', 'id'],
+  saveFreelancerContract: ['operations', 'contracts', 'upsert', 'freelancer_contracts', 'id'],
+  saveGeneralDocument: ['governance', 'documents', 'upsert', 'general_documents', 'id'],
+  saveCoupon: ['marketing', 'coupons', 'upsert', 'Coupons', 'Code', 'code'],
+  saveMarketingSocial: ['marketing', 'content', 'upsert', 'MarketingSocial', 'id'],
+  deleteMarketingSocial: ['marketing', 'content', 'delete'],
+  saveQuote: ['sales', 'quotes', 'upsert', 'Quotes', 'id'],
+  deleteQuote: ['sales', 'quotes', 'delete'],
+  saveFixedExpense: ['finance', 'fixedExpenses', 'upsert', 'FixedExpenses', 'id'],
+  deleteFixedExpense: ['finance', 'fixedExpenses', 'delete'],
+  deleteHRAction: ['hr', 'performance', 'delete'],
+  deletePayrollEntry: ['hr', 'payroll', 'delete']
+};
+
+function permissionCatalog_() {
+  return PERMISSION_CATALOG_.map(function (entry) {
+    return { department: entry[0], resource: entry[1], actions: PERMISSION_ACTIONS_.slice() };
+  });
+}
+
+function permissionResolution_(roleEffect, overrideEffect, isSuperAdmin) {
+  if (isSuperAdmin) return 'ALLOW';
+  var override = String(overrideEffect || '').toUpperCase();
+  if (override === 'ALLOW' || override === 'DENY') return override;
+  return String(roleEffect || '').toUpperCase() === 'ALLOW' ? 'ALLOW' : 'DENY';
+}
+
+function canGrantPermission_(actorIsSuperAdmin, hasManagementScope, actorHasPermission, targetIsSuperAdmin, sameUser, effect) {
+  if (actorIsSuperAdmin) return true;
+  if (!hasManagementScope || targetIsSuperAdmin || sameUser) return false;
+  return String(effect || '').toUpperCase() === 'DENY' || actorHasPermission;
+}
+
+function isWithinDelegatedScope_(actor, target, hasDepartmentManagePermission) {
+  if (!actor || !target || actor.email === target.email || target.isSuperAdmin) return false;
+  var users = actor.managedUsers || [];
+  var departments = actor.managedDepartments || [];
+  var explicitUser = users.map(function (email) { return String(email).toLowerCase(); }).indexOf(String(target.email || '').toLowerCase()) >= 0;
+  var departmentScope = departments.indexOf(String(target.department || '')) >= 0 && hasDepartmentManagePermission;
+  return explicitUser || departmentScope;
+}
+
+function ensurePermissionSchema_() {
+  if (PERMISSION_SCHEMA_READY_) return;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) throw new Error('Permission schema is being initialized. Retry the request.');
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var schemas = {
+      Users: ['email', 'username', 'roleId', 'department', 'active', 'isSuperAdmin', 'managedDepartments', 'managedUsers', 'passwordHash', 'createdAt', 'updatedAt'],
+      Roles: ['roleId', 'name', 'description', 'active', 'isSystem', 'defaultsSeeded', 'createdAt', 'updatedAt'],
+      RolePermissions: ['roleId', 'department', 'resource', 'action', 'effect', 'updatedAt'],
+      UserPermissions: ['email', 'department', 'resource', 'action', 'effect', 'updatedBy', 'updatedAt'],
+      PermissionAuditLogs: ['timestamp', 'actorEmail', 'targetEmail', 'department', 'resource', 'action', 'effect', 'details']
+    };
+    Object.keys(schemas).forEach(function (name) {
+      var sheet = ss.getSheetByName(name);
+      if (!sheet) sheet = ss.insertSheet(name);
+      ensureHeaders_(sheet, schemas[name]);
+    });
+
+    var roles = [
+      ['admin', 'مدير النظام', 'حساب نظام قديم؛ لا يمنح صلاحية المدير العام بحد ذاته', true],
+      ['finance', 'المالية', 'صلاحيات مالية أساسية', true],
+      ['operations_manager', 'مدير العمليات', 'إدارة المشاريع والمهام والمستقلين ضمن التفويض', true],
+      ['hr_manager', 'مدير الموارد البشرية', 'إدارة شؤون الموارد البشرية ضمن التفويض', true],
+      ['marketing_manager', 'مدير التسويق', 'إدارة المحتوى التسويقي ضمن التفويض', true],
+      ['employee', 'موظف', 'صلاحيات أساسية محدودة', true]
+    ];
+    var roleSheet = ss.getSheetByName('Roles');
+    var roleObjects = sheetObjects_(roleSheet);
+    roles.forEach(function (role) {
+      var existing = roleObjects.filter(function (item) { return item.roleId === role[0]; })[0];
+      if (!existing) roleSheet.appendRow([role[0], role[1], role[2], true, role[3], false, new Date(), new Date()]);
+    });
+    seedRolePermissionDefaults_(ss);
+    migrateLegacyAdmins_(ss);
+    syncConfiguredSuperAdmin_(ss);
+    PERMISSION_DATA_CACHE_ = null;
+    PERMISSION_SCHEMA_READY_ = true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function seedRolePermissionDefaults_(ss) {
+  var sheet = ss.getSheetByName('Roles');
+  var rows = sheetObjects_(sheet);
+  rows.forEach(function (role) {
+    if (String(role.isSystem).toLowerCase() !== 'true' || String(role.defaultsSeeded).toLowerCase() === 'true') return;
+    var defaults = defaultRolePermissions_(role.roleId);
+    var permissionSheet = ss.getSheetByName('RolePermissions');
+    defaults.forEach(function (entry) {
+      permissionSheet.appendRow([role.roleId, entry[0], entry[1], entry[2], 'ALLOW', new Date()]);
+    });
+    var roleRow = findRowByValue_(sheet, 'roleId', role.roleId);
+    if (roleRow > 0) sheet.getRange(roleRow, headerIndexMap_(sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]).defaultsSeeded + 1).setValue(true);
+  });
+}
+
+function defaultRolePermissions_(roleId) {
+  var rows = [];
+  function add(department, resource, actions) {
+    actions.forEach(function (action) { rows.push([department, resource, action]); });
+  }
+  var view = ['view'];
+  var content = ['view', 'create', 'edit', 'delete', 'export'];
+  var finance = ['view', 'create', 'edit', 'delete', 'approve', 'export'];
+  if (roleId === 'finance') {
+    add('dashboard', 'dashboard', view);
+    ['invoices', 'incomingBills', 'expenses', 'fixedExpenses', 'investors', 'freelanceFinance', 'reports'].forEach(function (resource) { add('finance', resource, finance); });
+    add('sales', 'quotes', ['view', 'create', 'edit', 'delete', 'approve', 'export']);
+    add('sales', 'contracts', ['view', 'create', 'edit', 'export']);
+    add('sales', 'companyProfile', ['view', 'edit']);
+    add('hr', 'employees', view);
+    add('hr', 'payroll', ['view', 'export']);
+    add('crm', 'orders', view);
+    add('operations', 'projects', view);
+    add('governance', 'auditLogs', view);
+  } else if (roleId === 'operations_manager') {
+    ['projects', 'tasks', 'freelancers', 'contracts'].forEach(function (resource) { add('operations', resource, content.concat(['approve'])); });
+    add('operations', 'users', ['view', 'manage']);
+    add('crm', 'leads', view);
+    add('dashboard', 'dashboard', view);
+  } else if (roleId === 'hr_manager') {
+    ['employees', 'payroll', 'performance', 'contracts'].forEach(function (resource) { add('hr', resource, content.concat(['approve'])); });
+    add('hr', 'users', ['view', 'manage']);
+    add('dashboard', 'dashboard', view);
+  } else if (roleId === 'marketing_manager') {
+    ['content', 'coupons', 'services'].forEach(function (resource) { add('marketing', resource, content); });
+    add('marketing', 'users', ['view', 'manage']);
+    add('crm', 'leads', view);
+    add('dashboard', 'dashboard', view);
+  } else if (roleId === 'employee') {
+    add('dashboard', 'dashboard', view);
+    add('operations', 'tasks', view);
+  }
+  return rows;
+}
+
+function migrateLegacyAdmins_(ss) {
+  var legacy = ss.getSheetByName('Admins');
+  if (!legacy || legacy.getLastRow() < 2) return;
+  var users = ss.getSheetByName('Users');
+  var columns = headerIndexMap_(users.getRange(1, 1, 1, users.getLastColumn()).getValues()[0]);
+  var rows = legacy.getDataRange().getValues();
+  for (var i = 1; i < rows.length; i++) {
+    var email = String(rows[i][0] || '').trim().toLowerCase();
+    if (!email) continue;
+    var rowIndex = findRowByValue_(users, 'email', email);
+    var legacyRole = String(rows[i][2] || 'admin').trim().toLowerCase();
+    var roleId = legacyRole === 'finance' ? 'finance' : (legacyRole === 'admin' ? 'admin' : 'employee');
+    if (rowIndex < 0) {
+      var passwordValue = String(rows[i][1] || '');
+      var passwordHash = isStoredPasswordHash_(passwordValue) ? passwordValue : (passwordValue ? makePasswordHash_(passwordValue) : '');
+      var value = new Array(users.getLastColumn()).fill('');
+      value[columns.email] = email;
+      value[columns.username] = String(rows[i][3] || email.split('@')[0]);
+      value[columns.roleId] = roleId;
+      value[columns.department] = roleId === 'finance' ? 'finance' : (roleId === 'admin' ? 'governance' : 'operations');
+      value[columns.active] = true;
+      value[columns.isSuperAdmin] = isConfiguredSuperAdmin_(email);
+      value[columns.managedDepartments] = '[]';
+      value[columns.managedUsers] = '[]';
+      value[columns.passwordHash] = passwordHash;
+      value[columns.createdAt] = new Date();
+      value[columns.updatedAt] = new Date();
+      users.appendRow(value);
+      if (passwordHash && !isStoredPasswordHash_(passwordValue)) legacy.getRange(i + 1, 2).setValue(passwordHash);
+    } else {
+      var current = users.getRange(rowIndex, 1, 1, users.getLastColumn()).getValues()[0];
+      if (!String(current[columns.roleId] || '')) users.getRange(rowIndex, columns.roleId + 1).setValue(roleId);
+      if (!String(current[columns.department] || '')) users.getRange(rowIndex, columns.department + 1).setValue(roleId === 'finance' ? 'finance' : (roleId === 'admin' ? 'governance' : 'operations'));
+      if (!String(current[columns.passwordHash] || '')) {
+        var legacyPassword = String(rows[i][1] || '');
+        if (legacyPassword) {
+          var upgradedPasswordHash = isStoredPasswordHash_(legacyPassword) ? legacyPassword : makePasswordHash_(legacyPassword);
+          users.getRange(rowIndex, columns.passwordHash + 1).setValue(upgradedPasswordHash);
+          if (!isStoredPasswordHash_(legacyPassword)) legacy.getRange(i + 1, 2).setValue(upgradedPasswordHash);
+        }
+      } else {
+        var legacyStoredPassword = String(rows[i][1] || '');
+        if (legacyStoredPassword && !isStoredPasswordHash_(legacyStoredPassword)) legacy.getRange(i + 1, 2).setValue(current[columns.passwordHash]);
+      }
+      if (current[columns.active] === '') users.getRange(rowIndex, columns.active + 1).setValue(true);
+    }
+  }
+}
+
+function configuredSuperAdminEmail_() {
+  return String(PropertiesService.getScriptProperties().getProperty('NOORCAST_SUPER_ADMIN_EMAIL') || '').trim().toLowerCase();
+}
+
+function isConfiguredSuperAdmin_(email) {
+  var configuredEmail = configuredSuperAdminEmail_();
+  return !!configuredEmail && String(email || '').trim().toLowerCase() === configuredEmail;
+}
+
+function syncConfiguredSuperAdmin_(ss) {
+  var users = ss.getSheetByName('Users');
+  if (!users || users.getLastRow() < 2) return;
+  var headers = headerIndexMap_(users.getRange(1, 1, 1, users.getLastColumn()).getValues()[0]);
+  if (headers.isSuperAdmin === undefined) return;
+  var rows = sheetObjects_(users);
+  rows.forEach(function (user, index) {
+    var shouldBeSuperAdmin = isConfiguredSuperAdmin_(user.email);
+    var currentlySuperAdmin = user.isSuperAdmin === true || String(user.isSuperAdmin).toLowerCase() === 'true';
+    if (currentlySuperAdmin !== shouldBeSuperAdmin) users.getRange(index + 2, headers.isSuperAdmin + 1).setValue(shouldBeSuperAdmin);
+  });
+}
+
+function sheetObjects_(sheet) {
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var values = sheet.getDataRange().getValues();
+  var headers = values[0].map(function (value) { return String(value || '').trim(); });
+  return values.slice(1).map(function (row) {
+    var result = {};
+    headers.forEach(function (header, index) { if (header) result[header] = row[index]; });
+    return result;
+  }).filter(function (item) { return Object.keys(item).length > 0; });
+}
+
+function findRowByValue_(sheet, columnName, value) {
+  if (!sheet || sheet.getLastRow() < 2) return -1;
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var index = headerIndexMap_(headers)[columnName];
+  if (index === undefined) return -1;
+  var values = sheet.getRange(2, index + 1, sheet.getLastRow() - 1, 1).getValues();
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][0] || '').trim().toLowerCase() === String(value || '').trim().toLowerCase()) return i + 2;
+  }
+  return -1;
+}
+
+function parseList_(value) {
+  if (Array.isArray(value)) return value;
+  try { var parsed = JSON.parse(String(value || '[]')); return Array.isArray(parsed) ? parsed : []; } catch (error) { return []; }
+}
+
+function getPermissionUser_(email) {
+  ensurePermissionSchema_();
+  var object = permissionData_().users.filter(function (item) { return String(item.email || '').trim().toLowerCase() === String(email || '').trim().toLowerCase(); })[0];
+  if (!object) return null;
+  object = JSON.parse(JSON.stringify(object));
+  object.email = String(object.email || '').trim().toLowerCase();
+  object.roleId = String(object.roleId || 'employee');
+  object.department = String(object.department || 'operations');
+  object.username = String(object.username || object.email.split('@')[0]);
+  object.isSuperAdmin = String(object.isSuperAdmin).toLowerCase() === 'true' || object.isSuperAdmin === true;
+  object.active = object.active === '' || object.active === undefined ? true : !(String(object.active).toLowerCase() === 'false' || object.active === false || String(object.active) === '0');
+  object.managedDepartments = parseList_(object.managedDepartments);
+  object.managedUsers = parseList_(object.managedUsers).map(function (item) { return String(item).toLowerCase(); });
+  return object;
+}
+
+function permissionData_() {
+  ensurePermissionSchema_();
+  if (!PERMISSION_DATA_CACHE_) {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    PERMISSION_DATA_CACHE_ = {
+      users: sheetObjects_(ss.getSheetByName('Users')).map(function (item, index) { item._row = index + 2; return item; }),
+      roles: sheetObjects_(ss.getSheetByName('Roles')),
+      rolePermissions: sheetObjects_(ss.getSheetByName('RolePermissions')),
+      userPermissions: sheetObjects_(ss.getSheetByName('UserPermissions'))
+    };
+  }
+  return PERMISSION_DATA_CACHE_;
+}
+
+function getPermissionRows_(sheetName, keyColumn, keyValue) {
+  return sheetObjects_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName)).filter(function (item) {
+    return String(item[keyColumn] || '').trim().toLowerCase() === String(keyValue || '').trim().toLowerCase();
+  });
+}
+
+function permissionEffect_(user, department, resource, action) {
+  if (!user || !user.active) return 'DENY';
+  if (user.isSuperAdmin) return 'ALLOW';
+  var data = permissionData_();
+  var roleRows = data.rolePermissions.filter(function (row) { return String(row.roleId).toLowerCase() === String(user.roleId).toLowerCase(); });
+  var userRows = data.userPermissions.filter(function (row) { return String(row.email).toLowerCase() === String(user.email).toLowerCase(); });
+  var roleEffect = '';
+  var overrideEffect = '';
+  roleRows.forEach(function (row) {
+    if (row.department === department && row.resource === resource && row.action === action) roleEffect = row.effect;
+  });
+  userRows.forEach(function (row) {
+    if (row.department === department && row.resource === resource && row.action === action) overrideEffect = row.effect;
+  });
+  return permissionResolution_(roleEffect, overrideEffect, false);
+}
+
+function canUserPerformPermission_(email, department, resource, action) {
+  var user = getPermissionUser_(email);
+  return permissionEffect_(user, department, resource, action) === 'ALLOW';
+}
+
+function effectivePermissionsForUser_(user) {
+  var result = [];
+  PERMISSION_CATALOG_.forEach(function (entry) {
+    PERMISSION_ACTIONS_.forEach(function (action) {
+      var effect = permissionEffect_(user, entry[0], entry[1], action);
+      if (effect === 'ALLOW') result.push({ department: entry[0], resource: entry[1], action: action, effect: effect });
+    });
+  });
+  return result;
+}
+
+function permissionContextForUser_(user) {
+  return {
+    email: user.email,
+    username: user.username,
+    role: user.roleId,
+    roleId: user.roleId,
+    department: user.department,
+    isSuperAdmin: user.isSuperAdmin,
+    managedDepartments: user.managedDepartments,
+    managedUsers: user.managedUsers,
+    permissions: effectivePermissionsForUser_(user)
+  };
+}
+
+function permissionForReadAction_(action) {
+  var required = READ_PERMISSION_MAP_[String(action || '')];
+  return required ? { department: required[0], resource: required[1], action: required[2] } : null;
+}
+
+function isPrivateReadAction_(action) {
+  return permissionForReadAction_(action) !== null;
+}
+
+function permissionForWriteAction_(action, data) {
+  var required = WRITE_PERMISSION_MAP_[String(action || '')];
+  if (!required) return null;
+  var operation = required[2];
+  if (operation === 'upsert') {
+    var exists = (action === 'addHR' || action === 'savePayrollEntry')
+      ? hrRecordExists_(data && data.id)
+      : recordExistsForPermission_(required[3], required[4], data && data[required[5] || required[4]]);
+    operation = exists ? 'edit' : 'create';
+  }
+  var permission = { department: required[0], resource: required[1], action: operation };
+  if (action === 'savePayrollEntry' && operation === 'create') permission.additionalPermissions = [{ department: 'hr', resource: 'employees', action: 'create' }];
+  return permission;
+}
+
+function hrRecordExists_(id) {
+  if (!id) return false;
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('HR_Payroll');
+  if (!sheet || sheet.getLastRow() < 2) return false;
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+  for (var i = 0; i < values.length; i++) if (String(values[i][0]) === String(id)) return true;
+  return false;
+}
+function recordExistsForPermission_(sheetName, idField, id) {
+  if (!id) return false;
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
+  return findRowByValue_(sheet, idField, id) > 0;
+}
+
+function isProtectedWriteAction_(action) {
+  return !!permissionForWriteAction_(action, {});
+}
+
+function canAccessPrivateRead_(email, action) {
+  var permission = permissionForReadAction_(action);
+  return !!permission && canUserPerformPermission_(email, permission.department, permission.resource, permission.action);
+}
+
+function canPerformProtectedWrite_(email, action, data) {
+  var permission = permissionForWriteAction_(action, data);
+  if (!permission || !canUserPerformPermission_(email, permission.department, permission.resource, permission.action)) return false;
+  return (permission.additionalPermissions || []).every(function (item) { return canUserPerformPermission_(email, item.department, item.resource, item.action); });
+}
+
+function publicUser_(user) {
+  return {
+    email: user.email,
+    username: user.username,
+    roleId: user.roleId,
+    role: user.roleId,
+    department: user.department,
+    active: user.active,
+    isSuperAdmin: user.isSuperAdmin,
+    managedDepartments: user.managedDepartments,
+    managedUsers: user.managedUsers
+  };
+}
+
+function accessControlData_(session) {
+  var actor = getPermissionUser_(session.email);
+  if (!actor || !actor.active) return jsonResponse_({ ok: false, error: 'غير مصرح.' });
+  var allUsers = permissionData_().users.map(function (item) { return getPermissionUser_(item.email); }).filter(Boolean);
+  var visibleUsers = allUsers.filter(function (target) { return actor.isSuperAdmin || canManageUser_(actor, target); });
+  if (!actor.isSuperAdmin && !visibleUsers.length) return jsonResponse_({ ok: false, error: 'لا تملك صلاحية إدارة المستخدمين.' });
+  var departments = actor.isSuperAdmin ? uniqueDepartments_() : uniqueDepartments_().filter(function (department) {
+    return canUserPerformPermission_(actor.email, department, 'users', 'manage');
+  });
+  if (!actor.isSuperAdmin) {
+    actor.managedUsers.forEach(function (email) {
+      var target = getPermissionUser_(email);
+      if (target && departments.indexOf(target.department) < 0) departments.push(target.department);
+    });
+  }
+  var allowedCatalog = permissionCatalog_().filter(function (entry) {
+    return actor.isSuperAdmin || departments.indexOf(entry.department) >= 0;
+  });
+  var roles = permissionData_().roles.filter(function (role) {
+    return String(role.active).toLowerCase() !== 'false';
+  }).map(function (role) { return { roleId: role.roleId, name: role.name, description: role.description, isSystem: role.isSystem === true || String(role.isSystem).toLowerCase() === 'true' }; });
+  var rolePermissions = actor.isSuperAdmin ? permissionData_().rolePermissions : [];
+  var userPermissions = permissionData_().userPermissions.filter(function (row) {
+    var target = getPermissionUser_(row.email);
+    return target && visibleUsers.some(function (item) { return item.email === target.email; }) && allowedCatalog.some(function (entry) { return entry.department === row.department && entry.resource === row.resource; });
+  });
+  return jsonResponse_({ ok: true, data: { users: visibleUsers.map(publicUser_), roles: roles, catalog: allowedCatalog, rolePermissions: rolePermissions, userPermissions: userPermissions, canManageRoles: actor.isSuperAdmin, actor: publicUser_(actor) } });
+}
+
+function uniqueDepartments_() {
+  return PERMISSION_CATALOG_.reduce(function (items, entry) { if (items.indexOf(entry[0]) < 0) items.push(entry[0]); return items; }, []);
+}
+
+function canManageUser_(actor, target) {
+  if (!actor || !target) return false;
+  var hasManage = canUserPerformPermission_(actor.email, target.department, 'users', 'manage');
+  if (actor.isSuperAdmin) return true;
+  return isWithinDelegatedScope_(actor, target, hasManage);
+}
+
+function getPermissionContextResponse_(session) {
+  var user = getPermissionUser_(session.email);
+  if (!user || !user.active) return jsonResponse_({ ok: false, error: 'الجلسة غير صالحة.' });
+  return jsonResponse_({ ok: true, data: permissionContextForUser_(user) });
+}
+
+function saveUserPermission_(session, data) {
+  var actor = getPermissionUser_(session.email);
+  var email = String(data.email || '').trim().toLowerCase();
+  var target = getPermissionUser_(email);
+  var department = String(data.department || '');
+  var resource = String(data.resource || '');
+  var action = String(data.permissionAction || '');
+  var effect = String(data.effect || 'INHERIT').toUpperCase();
+  var catalogEntry = PERMISSION_CATALOG_.filter(function (entry) { return entry[0] === department && entry[1] === resource; })[0];
+  if (!actor || !target || !catalogEntry || PERMISSION_ACTIONS_.indexOf(action) < 0 || ['ALLOW', 'DENY', 'INHERIT'].indexOf(effect) < 0) return jsonResponse_({ ok: false, error: 'بيانات الصلاحية غير صالحة.' });
+  var scope = actor.isSuperAdmin || canManageUser_(actor, target);
+  if (!actor.isSuperAdmin && actor.managedDepartments.indexOf(department) < 0 && department !== target.department) scope = false;
+  var ownPermission = actor.isSuperAdmin || canUserPerformPermission_(actor.email, department, resource, action);
+  if (!canGrantPermission_(actor.isSuperAdmin, scope, ownPermission, target.isSuperAdmin, actor.email === target.email, effect)) return jsonResponse_({ ok: false, error: 'لا يمكنك منح صلاحية خارج نطاق تفويضك.' });
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('UserPermissions');
+  var headers = headerIndexMap_(sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]);
+  var existingRows = sheetObjects_(sheet);
+  var found = existingRows.filter(function (row) { return String(row.email).toLowerCase() === email && row.department === department && row.resource === resource && row.action === action; })[0];
+  var rowIndex = found ? findCompositePermissionRow_(sheet, email, department, resource, action) : -1;
+  if (effect === 'INHERIT') {
+    if (rowIndex > 0) sheet.deleteRow(rowIndex);
+  } else {
+    var record = { email: email, department: department, resource: resource, action: action, effect: effect, updatedBy: actor.email, updatedAt: new Date() };
+    if (rowIndex > 0) {
+      var current = sheet.getRange(rowIndex, 1, 1, sheet.getLastColumn()).getValues()[0];
+      Object.keys(record).forEach(function (key) { current[headers[key]] = record[key]; });
+      sheet.getRange(rowIndex, 1, 1, current.length).setValues([current]);
+    } else {
+      sheet.appendRow([record.email, record.department, record.resource, record.action, record.effect, record.updatedBy, record.updatedAt]);
+    }
+  }
+  logPermissionChange_(actor.email, email, department, resource, action, effect, 'تم تحديث تجاوز صلاحية مستخدم');
+  return jsonResponse_({ ok: true });
+}
+
+function findCompositePermissionRow_(sheet, email, department, resource, action) {
+  return sheetObjects_(sheet).reduce(function (found, row, index) {
+    if (found > 0) return found;
+    if (String(row.email).toLowerCase() === email && row.department === department && row.resource === resource && row.action === action) return index + 2;
+    return -1;
+  }, -1);
+}
+
+function saveUser_(session, data) {
+  var actor = getPermissionUser_(session.email);
+  if (!actor || !actor.isSuperAdmin) return jsonResponse_({ ok: false, error: 'إدارة الحسابات متاحة للمدير العام فقط.' });
+  var email = String(data.email || '').trim().toLowerCase();
+  var roleId = String(data.roleId || 'employee');
+  var department = String(data.department || 'operations');
+  if (!/^\S+@\S+\.\S+$/.test(email) || !uniqueDepartments_().includes(department)) return jsonResponse_({ ok: false, error: 'البريد الإلكتروني أو القسم غير صالح.' });
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var role = sheetObjects_(ss.getSheetByName('Roles')).filter(function (item) { return item.roleId === roleId && String(item.active).toLowerCase() !== 'false'; })[0];
+  if (!role) return jsonResponse_({ ok: false, error: 'الدور المحدد غير موجود.' });
+  var sheet = ss.getSheetByName('Users');
+  var rowIndex = findRowByValue_(sheet, 'email', email);
+  var isNew = rowIndex < 0;
+  var password = String(data.password || '');
+  if (isNew && password.length < 10) return jsonResponse_({ ok: false, error: 'كلمة المرور الجديدة يجب أن تتكون من 10 أحرف على الأقل.' });
+  var row = isNew ? new Array(sheet.getLastColumn()).fill('') : sheet.getRange(rowIndex, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var headers = headerIndexMap_(sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]);
+  var existing = isNew ? null : getPermissionUser_(email);
+  var managedDepartments = parseList_(data.managedDepartments).filter(function (item) { return uniqueDepartments_().indexOf(item) >= 0; });
+  var managedUsers = parseList_(data.managedUsers).map(function (item) { return String(item).trim().toLowerCase(); }).filter(function (item) { return item && item !== email; });
+  var values = {
+    email: email,
+    username: String(data.username || email.split('@')[0]).trim(),
+    roleId: roleId,
+    department: department,
+    active: data.active === false || String(data.active).toLowerCase() === 'false' ? false : true,
+    isSuperAdmin: existing ? existing.isSuperAdmin : false,
+    managedDepartments: JSON.stringify(managedDepartments),
+    managedUsers: JSON.stringify(managedUsers),
+    updatedAt: new Date()
+  };
+  if (password) values.passwordHash = makePasswordHash_(password);
+  if (isNew) values.createdAt = new Date();
+  Object.keys(values).forEach(function (key) { row[headers[key]] = values[key]; });
+  if (isNew) sheet.appendRow(row);
+  else sheet.getRange(rowIndex, 1, 1, row.length).setValues([row]);
+  logPermissionChange_(actor.email, email, department, 'users', 'manage', 'ALLOW', isNew ? 'تم إنشاء حساب مستخدم' : 'تم تحديث حساب مستخدم');
+  return jsonResponse_({ ok: true });
+}
+
+function saveRole_(session, data) {
+  var actor = getPermissionUser_(session.email);
+  if (!actor || !actor.isSuperAdmin) return jsonResponse_({ ok: false, error: 'إدارة الأدوار متاحة للمدير العام فقط.' });
+  var roleId = String(data.roleId || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  var name = String(data.name || '').trim();
+  if (!roleId || roleId === 'admin' || !name) return jsonResponse_({ ok: false, error: 'اسم الدور ومعرّفه مطلوبان.' });
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Roles');
+  if (findRowByValue_(sheet, 'roleId', roleId) > 0) return jsonResponse_({ ok: false, error: 'معرّف الدور مستخدم مسبقًا.' });
+  sheet.appendRow([roleId, name, String(data.description || ''), true, false, true, new Date(), new Date()]);
+  logPermissionChange_(actor.email, '', '', 'roles', 'manage', 'ALLOW', 'تم إنشاء دور');
+  return jsonResponse_({ ok: true });
+}
+
+function saveRolePermission_(session, data) {
+  var actor = getPermissionUser_(session.email);
+  if (!actor || !actor.isSuperAdmin) return jsonResponse_({ ok: false, error: 'تعديل صلاحيات الأدوار متاح للمدير العام فقط.' });
+  var roleId = String(data.roleId || '');
+  var department = String(data.department || '');
+  var resource = String(data.resource || '');
+  var action = String(data.permissionAction || '');
+  var effect = String(data.effect || 'INHERIT').toUpperCase();
+  if (roleId === 'admin' || findRowByValue_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Roles'), 'roleId', roleId) < 0 || !PERMISSION_CATALOG_.some(function (entry) { return entry[0] === department && entry[1] === resource; }) || PERMISSION_ACTIONS_.indexOf(action) < 0 || ['ALLOW', 'DENY', 'INHERIT'].indexOf(effect) < 0) return jsonResponse_({ ok: false, error: 'بيانات صلاحية الدور غير صالحة.' });
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('RolePermissions');
+  var rowIndex = findRolePermissionRow_(sheet, roleId, department, resource, action);
+  if (effect === 'INHERIT') {
+    if (rowIndex > 0) sheet.deleteRow(rowIndex);
+  } else if (rowIndex > 0) {
+    var headers = headerIndexMap_(sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]);
+    sheet.getRange(rowIndex, headers.effect + 1).setValue(effect);
+    sheet.getRange(rowIndex, headers.updatedAt + 1).setValue(new Date());
+  } else {
+    sheet.appendRow([roleId, department, resource, action, effect, new Date()]);
+  }
+  logPermissionChange_(actor.email, '', department, resource, action, effect, 'تم تحديث صلاحية دور');
+  return jsonResponse_({ ok: true });
+}
+
+function findRolePermissionRow_(sheet, roleId, department, resource, action) {
+  var rows = sheetObjects_(sheet);
+  for (var i = 0; i < rows.length; i++) if (rows[i].roleId === roleId && rows[i].department === department && rows[i].resource === resource && rows[i].action === action) return i + 2;
+  return -1;
+}
+
+function logPermissionChange_(actor, target, department, resource, action, effect, details) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('PermissionAuditLogs');
+  sheet.appendRow([new Date(), actor, target, department, resource, action, effect, details]);
+}
+
+var PASSWORD_HASH_ITERATIONS_ = 10000;
+
+function makePasswordHash_(password) {
+  var salt = Utilities.getUuid().replace(/-/g, '');
+  return 'sha256i$' + PASSWORD_HASH_ITERATIONS_ + '$' + salt + '$' + iteratedPasswordHash_(salt, password, PASSWORD_HASH_ITERATIONS_);
+}
+
+function iteratedPasswordHash_(salt, password, iterations) {
+  var hash = sha256_(String(salt) + ':' + String(password));
+  for (var i = 1; i < iterations; i++) hash = sha256_(String(salt) + ':' + i + ':' + hash);
+  return hash;
+}
+
+function isStoredPasswordHash_(stored) {
+  return String(stored || '').indexOf('sha256$') === 0 || String(stored || '').indexOf('sha256i$') === 0;
+}
+
+function isCurrentPasswordHash_(stored) {
+  var pieces = String(stored || '').split('$');
+  return pieces.length === 4 && pieces[0] === 'sha256i' && Number(pieces[1]) === PASSWORD_HASH_ITERATIONS_;
+}
+
+function verifyPasswordHash_(stored, password) {
+  var pieces = String(stored || '').split('$');
+  if (pieces.length === 4 && pieces[0] === 'sha256i' && Number(pieces[1]) === PASSWORD_HASH_ITERATIONS_) {
+    return iteratedPasswordHash_(pieces[2], password, PASSWORD_HASH_ITERATIONS_) === pieces[3];
+  }
+  return pieces.length === 3 && pieces[0] === 'sha256' && sha256_(pieces[1] + String(password)) === pieces[2];
+}
+
+function storeUserPasswordHash_(user, email, passwordHash) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var users = ss.getSheetByName('Users');
+  if (users) {
+    var headers = headerIndexMap_(users.getRange(1, 1, 1, users.getLastColumn()).getValues()[0]);
+    var row = Number(user && user._row) || findRowByValue_(users, 'email', email);
+    if (row > 0 && headers.passwordHash !== undefined) users.getRange(row, headers.passwordHash + 1).setValue(passwordHash);
+  }
+  var legacy = ss.getSheetByName('Admins');
+  if (legacy && legacy.getLastRow() > 1) {
+    var rows = legacy.getDataRange().getValues();
+    for (var i = 1; i < rows.length; i++) {
+      if (String(rows[i][0] || '').trim().toLowerCase() === String(email || '').trim().toLowerCase()) {
+        legacy.getRange(i + 1, 2).setValue(passwordHash);
+        break;
+      }
+    }
+  }
+}
+function safeAuditLog_(session, data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('AuditLogs');
+  if (!sheet) {
+    sheet = ss.insertSheet('AuditLogs');
+    sheet.appendRow(['Timestamp', 'UserEmail', 'Username', 'Action', 'Target', 'Details']);
+  }
+  var actor = getPermissionUser_(session.email);
+  if (!actor || !actor.active) return jsonResponse_({ ok: false, error: 'غير مصرح.' });
+  sheet.appendRow([new Date(), actor.email, actor.username, String(data.action || 'UPDATE'), String(data.target || 'General'), String(data.details || '').slice(0, 1000)]);
+  return jsonResponse_({ ok: true });
 }

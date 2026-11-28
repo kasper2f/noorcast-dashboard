@@ -1,26 +1,28 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
-import { getTasks, saveTaskToSheet, deleteTaskFromSheet, getHRPayrollSheet, getProjects, saveProjectToSheet, getOrders, updateOrderStatus } from '@/services/dbService';
+import { getTasks, saveTaskToSheet, deleteTaskFromSheet, getHREmployeesSheet, getProjects, saveProjectToSheet, getOrders, updateOrderStatus } from '@/services/dbService';
 import { FiPlus, FiEdit2, FiTrash2, FiCheckSquare, FiUser, FiRefreshCw, FiLoader, FiMessageSquare, FiCalendar, FiClock, FiX } from 'react-icons/fi';
 
 export default function TaskManager() {
+  const { can } = usePermissions();
   const [tasks, setTasks] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  
-  const [task, setTask] = useState({ 
-    id: '', 
-    title: '', 
-    project: '', 
-    department: 'قسم التسويق', 
-    assignedTo: '', 
-    priority: 'متوسطة', 
-    deadline: '', 
-    completedAt: '', 
-    status: 'قيد التنفيذ', 
-    notes: '' 
+
+  const [task, setTask] = useState({
+    id: '',
+    title: '',
+    project: '',
+    department: 'قسم التسويق',
+    assignedTo: '',
+    priority: 'متوسطة',
+    deadline: '',
+    completedAt: '',
+    status: 'قيد التنفيذ',
+    notes: ''
   });
-  
+
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [isNotesModalOpen, setIsNotesModalOpen] = useState(false);
@@ -42,7 +44,7 @@ export default function TaskManager() {
     try {
       const [tasksData, hrData, projectsData] = await Promise.all([
         getTasks().catch(() => []),
-        getHRPayrollSheet().catch(() => []),
+        getHREmployeesSheet().catch(() => []),
         getProjects().catch(() => [])
       ]);
 
@@ -70,7 +72,7 @@ export default function TaskManager() {
               deadline: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
               completedAt: '',
               status: 'قيد التنفيذ',
-              notes: p.notes 
+              notes: p.notes
             };
             await saveTaskToSheet(autoTask);
             tasksList.unshift(autoTask);
@@ -176,7 +178,7 @@ export default function TaskManager() {
     try {
       const timestamp = new Date().toLocaleString('ar-SA');
       const formattedNewNote = `[${timestamp}] (${username}): ${newNoteInput.trim()}`;
-      
+
       const existingNotes = activeTaskForNotes.notes || '';
       const updatedNotesList = existingNotes ? `${formattedNewNote}\n---\n${existingNotes}` : formattedNewNote;
 
@@ -187,7 +189,7 @@ export default function TaskManager() {
 
       await saveTaskToSheet(updatedTask);
       await fetchDataAndSyncProjects();
-      
+
       setActiveTaskForNotes(updatedTask);
       setNewNoteInput('');
       alert("تمت إضافة التحديث بنجاح! ✅");
@@ -213,10 +215,10 @@ export default function TaskManager() {
 
   const updateStatusDirectly = async (t: any, newStatus: string) => {
     const timestampNow = new Date().toLocaleString('ar-SA');
-    const updatedTask = { 
-      ...t, 
+    const updatedTask = {
+      ...t,
       status: newStatus,
-      completedAt: newStatus === 'مكتمل' ? (t.completedAt || timestampNow) : '' 
+      completedAt: newStatus === 'مكتمل' ? (t.completedAt || timestampNow) : ''
     };
 
     try {
@@ -246,7 +248,7 @@ export default function TaskManager() {
             const currentNotes = matchedOrder.notes || matchedOrder.details || '';
             const newAuditNote = `[${timestampNow}] @النظام: تحولت حالة العميل تلقائياً إلى (تم التنفيذ) لاكتمال المهام التشغيلية`;
             const finalNotes = currentNotes ? `${newAuditNote}\n---\n${currentNotes}` : newAuditNote;
-            
+
             await updateOrderStatus(orderId, 'تم التنفيذ', 'النظام الآلي', finalNotes);
           }
         }
@@ -283,7 +285,7 @@ export default function TaskManager() {
 
   return (
     <div style={{ padding: '32px', color: 'white', minHeight: '100vh', background: '#0f172a', fontFamily: 'Cairo, sans-serif', boxSizing: 'border-box' }}>
-      
+
       {/* حقن قواعد الاستجابة الذكية (Media Queries) للعرض المزدوج */}
       <style>{`
         @media (max-width: 900px) {
@@ -311,11 +313,11 @@ export default function TaskManager() {
           <button onClick={fetchDataAndSyncProjects} style={secondaryBtn} disabled={loading}>
             {loading ? <FiLoader className="spin" /> : <FiRefreshCw />} تحديث
           </button>
-          
-          <button onClick={() => { setTask({ id: '', title: '', project: '', department: 'قسم التسويق', assignedTo: '', priority: 'متوسطة', deadline: '', completedAt: '', status: 'قيد التنفيذ', notes: '' }); setIsModalOpen(true); }} style={primaryBtn}>
+
+          {can('operations', 'tasks', 'create') && (<button onClick={() => { setTask({ id: '', title: '', project: '', department: 'قسم التسويق', assignedTo: '', priority: 'متوسطة', deadline: '', completedAt: '', status: 'قيد التنفيذ', notes: '' }); setIsModalOpen(true); }} style={primaryBtn}>
             <FiPlus style={{ color: 'white' }} /> إضافة مهمة جديدة
-          </button>
-          
+          </button>)}
+
           <select style={selectStyle} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
             <option value="">كل حالات المهام</option>
             <option value="قيد التنفيذ">قيد التنفيذ ⏳</option>
@@ -340,7 +342,7 @@ export default function TaskManager() {
             <h3 style={{ color: '#1e293b', marginBottom: '20px', fontWeight: 'bold' }}>
               {task.id ? '✏️ تعديل بيانات المهمة' : ' إضافة مهمة جديدة'}
             </h3>
-            
+
             <div style={fieldGroup}>
               <label style={labelStyle}>عنوان المهمة *</label>
               <input placeholder="مثل: تصميم بوستر حملة اليوم الوطني" style={inputStyle} value={task.title} onChange={e => setTask({...task, title: e.target.value})} disabled={isSubmitting} />
@@ -367,12 +369,12 @@ export default function TaskManager() {
             <div style={rowStyle}>
               <div style={fieldGroup}>
                 <label style={labelStyle}>المكلف بالمهمة 👤</label>
-                <input 
-                  list="employees-list" 
-                  placeholder="اختر موظفاً أو اكتب اسماً يدوياً..." 
-                  style={inputStyle} 
-                  value={task.assignedTo} 
-                  onChange={e => setTask({...task, assignedTo: e.target.value})} 
+                <input
+                  list="employees-list"
+                  placeholder="اختر موظفاً أو اكتب اسماً يدوياً..."
+                  style={inputStyle}
+                  value={task.assignedTo}
+                  onChange={e => setTask({...task, assignedTo: e.target.value})}
                   disabled={isSubmitting}
                 />
                 <datalist id="employees-list">
@@ -404,9 +406,9 @@ export default function TaskManager() {
             </div>
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end' }}>
-              <button onClick={handleSaveTask} style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1 }} disabled={isSubmitting}>
+              {(can('operations', 'tasks', 'create') || can('operations', 'tasks', 'edit')) && (<button onClick={handleSaveTask} style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1 }} disabled={isSubmitting}>
                 {isSubmitting ? '⏳ جاري الحفظ...' : 'حفظ سحابياً'}
-              </button>
+              </button>)}
               <button onClick={() => setIsModalOpen(false)} style={cancelBtn} disabled={isSubmitting}>إلغاء</button>
             </div>
           </div>
@@ -442,11 +444,11 @@ export default function TaskManager() {
 
             <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '15px' }}>
               <label style={labelStyle}>إضافة ملاحظة جديدة أو تحديث </label>
-              <textarea 
-                placeholder="اكتب ملاحظتك هنا..." 
-                style={{ ...inputStyle, height: '70px', resize: 'vertical' }} 
-                value={newNoteInput} 
-                onChange={e => setNewNoteInput(e.target.value)} 
+              <textarea
+                placeholder="اكتب ملاحظتك هنا..."
+                style={{ ...inputStyle, height: '70px', resize: 'vertical' }}
+                value={newNoteInput}
+                onChange={e => setNewNoteInput(e.target.value)}
                 disabled={isSubmitting}
               />
 
@@ -457,9 +459,9 @@ export default function TaskManager() {
               )}
 
               <div style={{ display: 'flex', gap: '10px', marginTop: '10px', justifyContent: 'flex-end' }}>
-                <button 
-                  onClick={handleAddNote} 
-                  style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1, cursor: isSubmitting ? 'not-allowed' : 'pointer' }} 
+                <button
+                  onClick={handleAddNote}
+                  style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1, cursor: isSubmitting ? 'not-allowed' : 'pointer' }}
                   disabled={isSubmitting}
                 >
                   {isSubmitting ? 'جاري الإرسال...' : 'إضافة التحديث ✅'}
@@ -477,7 +479,7 @@ export default function TaskManager() {
             <h3 style={{ color: '#1e293b', marginBottom: '15px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <FiClock style={{ color: '#f59e0b' }} /> تفاصيل التوقيت والديدلاين
             </h3>
-            
+
             <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '15px', marginBottom: '20px' }}>
               <p style={{ color: '#334155', fontSize: '0.9rem', marginBottom: '10px' }}>
                 📌 <strong>المهمة:</strong> {activeTaskForDeadline.title}
@@ -522,7 +524,7 @@ export default function TaskManager() {
                     </span>
                   </td>
                   <td style={tdStyle}>
-                    <span style={{ 
+                    <span style={{
                       padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 'bold',
                       background: t.priority === 'عالية' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(59, 130, 246, 0.15)',
                       color: t.priority === 'عالية' ? '#f87171' : '#60a5fa'
@@ -536,16 +538,16 @@ export default function TaskManager() {
                     </span>
                   </td>
                   <td style={tdStyle}>
-                    <select 
-                      value={t.status} 
+                    {can('operations', 'tasks', 'edit') && (<select
+                      value={t.status}
                       onChange={(e) => updateStatusDirectly(t, e.target.value)}
                       style={{
-                        border: 'none', 
-                        borderRadius: '6px', 
-                        padding: '5px 10px', 
-                        color: '#fff', 
-                        cursor: 'pointer', 
-                        fontSize: '0.8rem', 
+                        border: 'none',
+                        borderRadius: '6px',
+                        padding: '5px 10px',
+                        color: '#fff',
+                        cursor: 'pointer',
+                        fontSize: '0.8rem',
                         fontWeight: 'bold',
                         background: t.status === 'مكتمل' ? '#065f46' : '#b45309',
                         outline: 'none'
@@ -553,12 +555,12 @@ export default function TaskManager() {
                     >
                       <option style={{ background: '#1e293b', color: 'white' }} value="قيد التنفيذ">⏳ قيد التنفيذ</option>
                       <option style={{ background: '#1e293b', color: 'white' }} value="مكتمل">🟢 مكتمل</option>
-                    </select>
+                    </select>)}
                   </td>
                   <td style={tdStyle}>
-                    <div 
-                      onClick={() => openNotesModal(t)} 
-                      style={{ color: '#cbd5e1', fontSize: '0.85rem', maxWidth: '240px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }} 
+                    <div
+                      onClick={() => openNotesModal(t)}
+                      style={{ color: '#cbd5e1', fontSize: '0.85rem', maxWidth: '240px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
                       title="اضغط لعرض السجل الكامل وإضافة ملاحظة"
                     >
                       <FiMessageSquare style={{ color: '#38bdf8', flexShrink: 0 }} />
@@ -567,8 +569,8 @@ export default function TaskManager() {
                   </td>
                   <td style={tdStyle}>
                     <div style={{ display: 'flex', gap: '8px' }}>
-                      <button onClick={() => startEdit(t)} style={actionBtn} title="تعديل"><FiEdit2 /></button>
-                      <button onClick={() => deleteTask(t.id)} style={{...actionBtn, background: '#ef4444', color: 'white'}} title="حذف"><FiTrash2 /></button>
+                      {can('operations', 'tasks', 'edit') && (<button onClick={() => startEdit(t)} style={actionBtn} title="تعديل"><FiEdit2 /></button>)}
+                      {can('operations', 'tasks', 'delete') && (<button onClick={() => deleteTask(t.id)} style={{...actionBtn, background: '#ef4444', color: 'white'}} title="حذف"><FiTrash2 /></button>)}
                     </div>
                   </td>
                 </tr>
@@ -587,19 +589,19 @@ export default function TaskManager() {
         ) : filteredTasks.length > 0 ? (
           filteredTasks.map((t, index) => (
             <div key={t.id || index} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)' }}>
-              
+
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontWeight: 'bold', fontSize: '1.05rem', color: '#f8fafc' }}>{t.title}</span>
-                <select 
-                  value={t.status} 
+                {can('operations', 'tasks', 'edit') && (<select
+                  value={t.status}
                   onChange={(e) => updateStatusDirectly(t, e.target.value)}
                   style={{
-                    border: 'none', 
-                    borderRadius: '8px', 
-                    padding: '6px 10px', 
-                    color: '#fff', 
-                    cursor: 'pointer', 
-                    fontSize: '0.8rem', 
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '6px 10px',
+                    color: '#fff',
+                    cursor: 'pointer',
+                    fontSize: '0.8rem',
                     fontWeight: 'bold',
                     background: t.status === 'مكتمل' ? '#065f46' : '#b45309',
                     outline: 'none'
@@ -607,12 +609,12 @@ export default function TaskManager() {
                 >
                   <option style={{ background: '#1e293b', color: 'white' }} value="قيد التنفيذ">⏳ قيد التنفيذ</option>
                   <option style={{ background: '#1e293b', color: 'white' }} value="مكتمل">🟢 مكتمل</option>
-                </select>
+                </select>)}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #334155', paddingBottom: '8px', fontSize: '0.85rem' }}>
                 <span style={{ color: '#38bdf8', fontWeight: 'bold' }}>{t.department || 'عام'} ({t.project || '-'})</span>
-                <span style={{ 
+                <span style={{
                   padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 'bold',
                   background: t.priority === 'عالية' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(59, 130, 246, 0.15)',
                   color: t.priority === 'عالية' ? '#f87171' : '#60a5fa'
@@ -631,8 +633,8 @@ export default function TaskManager() {
               </div>
 
               {/* آخر ملاحظة */}
-              <div 
-                onClick={() => openNotesModal(t)} 
+              <div
+                onClick={() => openNotesModal(t)}
                 style={{ background: '#0f172a', padding: '10px', borderRadius: '8px', border: '1px solid #334155', fontSize: '0.82rem', color: '#e2e8f0', cursor: 'pointer' }}
               >
                 <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '4px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -643,12 +645,12 @@ export default function TaskManager() {
 
               {/* أزرار الإجراءات */}
               <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                <button onClick={() => startEdit(t)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#334155', gap: '6px' }}>
+                {can('operations', 'tasks', 'edit') && (<button onClick={() => startEdit(t)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#334155', gap: '6px' }}>
                   <FiEdit2 /> تعديل
-                </button>
-                <button onClick={() => deleteTask(t.id)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#ef4444', color: 'white', gap: '6px' }}>
+                </button>)}
+                {can('operations', 'tasks', 'delete') && (<button onClick={() => deleteTask(t.id)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#ef4444', color: 'white', gap: '6px' }}>
                   <FiTrash2 /> حذف
-                </button>
+                </button>)}
               </div>
 
             </div>

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test:permissions": "node --test apps-script/tests/permissions.test.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },

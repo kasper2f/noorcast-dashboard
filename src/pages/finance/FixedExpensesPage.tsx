@@ -1,9 +1,11 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
 // 💡 استيراد الدوال المستقلة الجديدة بدلاً من دوال IncomingBills
 import { getFixedExpensesSheet, saveFixedExpenseToSheet, deleteFixedExpenseFromSheet } from '@/services/dbService'; 
 import { FiPlus, FiSave, FiTrash2, FiRefreshCw, FiDownload, FiSearch, FiEdit3 } from 'react-icons/fi';
 
 export default function FixedExpensesPage() {
+  const { can } = usePermissions();
   const [fixedExpenses, setFixedExpenses] = useState<any[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -241,15 +243,15 @@ export default function FixedExpensesPage() {
         </div>
         
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <button onClick={exportToExcel} style={{ background: '#059669', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.9rem' }}>
+          {can('finance', 'fixedExpenses', 'export') && (<button onClick={exportToExcel} style={{ background: '#059669', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.9rem' }}>
             <FiDownload /> تصدير Excel 📊
-          </button>
+          </button>)}
           <button onClick={() => loadFixedExpensesFromCloud(true)} style={secondaryBtn} disabled={loading}>
             <FiRefreshCw className={loading ? "spinning-icon" : ""} /> {loading ? 'جاري المزامنة...' : 'مزامنة سحابية 🔄'}
           </button>
-          <button onClick={() => setIsModalOpen(true)} style={primaryBtn}>
+          {can('finance', 'fixedExpenses', 'create') && (<button onClick={() => setIsModalOpen(true)} style={primaryBtn}>
             <FiPlus /> إضافة مرجع التزام
-          </button>
+          </button>)}
         </div>
       </div>
 
@@ -338,8 +340,8 @@ export default function FixedExpensesPage() {
                       <td style={{ ...tdStyle, color: '#f59e0b', fontWeight: 'bold' }}>{formatDateClean(item.date)}</td>
                       <td style={tdStyle}>
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', justifyContent: 'flex-end' }}>
-                          <button onClick={() => startEdit(item)} style={actionBtn} title="تعديل" disabled={loading}><FiEdit3 /> تعديل</button>
-                          <button onClick={() => deleteItem(item.id)} style={iconDeleteBtn} title="حذف" disabled={loading}><FiTrash2 /></button>
+                          {can('finance', 'fixedExpenses', 'edit') && (<button onClick={() => startEdit(item)} style={actionBtn} title="تعديل" disabled={loading}><FiEdit3 /> تعديل</button>)}
+                          {can('finance', 'fixedExpenses', 'delete') && (<button onClick={() => deleteItem(item.id)} style={iconDeleteBtn} title="حذف" disabled={loading}><FiTrash2 /></button>)}
                         </div>
                       </td>
                     </tr>
@@ -384,12 +386,12 @@ export default function FixedExpensesPage() {
 
                   {/* أزرار الإجراءات */}
                   <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                    <button onClick={() => startEdit(item)} style={{ ...actionBtn, flex: 1, padding: '10px', justifyContent: 'center', fontSize: '0.85rem' }} disabled={loading}>
+                    {can('finance', 'fixedExpenses', 'edit') && (<button onClick={() => startEdit(item)} style={{ ...actionBtn, flex: 1, padding: '10px', justifyContent: 'center', fontSize: '0.85rem' }} disabled={loading}>
                       <FiEdit3 /> تعديل
-                    </button>
-                    <button onClick={() => deleteItem(item.id)} style={{ ...iconDeleteBtn, flex: 1, padding: '10px', justifyContent: 'center', fontSize: '0.85rem' }} disabled={loading}>
+                    </button>)}
+                    {can('finance', 'fixedExpenses', 'delete') && (<button onClick={() => deleteItem(item.id)} style={{ ...iconDeleteBtn, flex: 1, padding: '10px', justifyContent: 'center', fontSize: '0.85rem' }} disabled={loading}>
                       <FiTrash2 /> حذف
-                    </button>
+                    </button>)}
                   </div>
 
                 </div>
@@ -447,9 +449,9 @@ export default function FixedExpensesPage() {
             <input type="date" style={inputStyle} value={formData.date} onChange={e => setFormData({...formData, date: e.target.value})} />
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '15px', justifyContent: 'flex-end' }}>
-              <button onClick={handleSave} style={primaryBtn} disabled={loading}>
+              {(can('finance', 'fixedExpenses', 'create') || can('finance', 'fixedExpenses', 'edit')) && (<button onClick={handleSave} style={primaryBtn} disabled={loading}>
                 <FiSave /> {loading ? 'جاري الحفظ...' : 'حفظ كمرجع سحابي'}
-              </button>
+              </button>)}
               <button onClick={resetForm} style={cancelBtn} disabled={loading}>إلغاء</button>
             </div>
           </div>

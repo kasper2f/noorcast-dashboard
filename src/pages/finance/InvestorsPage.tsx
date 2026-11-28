@@ -1,8 +1,10 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
-import { getInvestorsSheet, saveInvestorToSheet, getExpensesSheet, getInvoicesSheet, getIncomingBillsSheet, getFreelanceFinanceSheet } from '@/services/dbService';
+import { getInvestorsSheet, saveInvestorToSheet, updateInvestorPayoutStatusToSheet, deleteInvestorFromSheet, getExpensesSheet, getInvoicesSheet, getIncomingBillsSheet, getFreelanceFinanceSheet } from '@/services/dbService';
 import { FiPlus, FiSave, FiTrash2, FiRefreshCw, FiDownload, FiSearch, FiEdit2 } from 'react-icons/fi';
 
 export default function InvestorsPage() {
+  const { can } = usePermissions();
   const [investors, setInvestors] = useState<any[]>([]);
   const [netProfit, setNetProfit] = useState(0);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -144,7 +146,7 @@ export default function InvestorsPage() {
 
     try {
       setLoading(true);
-      await saveInvestorToSheet(updatedItem);
+      await updateInvestorPayoutStatusToSheet(investorId, newStatus);
       setInvestors(investors.map(item => item.investorId === investorId ? updatedItem : item));
       alert("تم تحديث حالة الصرف سحابياً بنجاح لجميع الأجهزة! 🔄☁️");
     } catch (err) {
@@ -164,19 +166,25 @@ export default function InvestorsPage() {
     const percentage = cleanPrice(formData.ownershipPercentage);
     const invested = cleanPrice(formData.investedAmount);
 
+    const existingInvestor = investors.find((item: any) => item.investorId === editingId);
+    const previousPayoutStatus = existingInvestor?.payoutStatus || 'جاهز للصرف';
     const investorItem = {
       investorId: editingId || ('inv-' + Date.now().toString()),
       name: formData.name,
       ownershipPercentage: percentage,
       investedAmount: invested,
       payoutCycle: formData.payoutCycle,
-      payoutStatus: formData.payoutStatus,
+      payoutStatus: previousPayoutStatus,
       notes: formData.notes
     };
 
     try {
       setLoading(true);
       await saveInvestorToSheet(investorItem);
+      if (can('finance', 'investors', 'approve') && formData.payoutStatus !== previousPayoutStatus) {
+        await updateInvestorPayoutStatusToSheet(investorItem.investorId, formData.payoutStatus);
+        investorItem.payoutStatus = formData.payoutStatus;
+      }
 
       if (editingId) {
         setInvestors(investors.map((item: any) => item.investorId === editingId ? investorItem : item));
@@ -215,9 +223,13 @@ export default function InvestorsPage() {
   };
 
   const deleteItem = async (investorId: string) => {
-    if (confirm("هل أنت متأكد من حذف هذا المستثمر؟")) {
-      setInvestors(investors.filter((item: any) => item.investorId !== investorId));
-      alert("تم الحذف محلياً. تأكد من إزالته من شيت قوقل مباشرة إن لزم الأمر.");
+    if (!confirm("هل أنت متأكد من حذف هذا المستثمر؟")) return;
+    try {
+      await deleteInvestorFromSheet(investorId);
+      setInvestors((current) => current.filter((item: any) => item.investorId !== investorId));
+      alert("تم حذف المستثمر سحابياً بنجاح.");
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'تعذر حذف المستثمر.');
     }
   };
 
@@ -281,15 +293,15 @@ export default function InvestorsPage() {
         </div>
         
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-          <button onClick={exportToExcel} style={{ background: '#059669', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {can('finance', 'investors', 'export') && (<button onClick={exportToExcel} style={{ background: '#059669', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
             <FiDownload /> تصدير Excel 📊
-          </button>
+          </button>)}
           <button onClick={loadInvestorsCloudData} style={secondaryBtn}>
             <FiRefreshCw /> مزامنة سحابية 🔄
           </button>
-          <button onClick={() => setIsModalOpen(true)} style={primaryBtn}>
+          {can('finance', 'investors', 'create') && (<button onClick={() => setIsModalOpen(true)} style={primaryBtn}>
             <FiPlus /> إضافة مستثمر جديد ➕
-          </button>
+          </button>)}
         </div>
       </div>
 
@@ -371,7 +383,7 @@ export default function InvestorsPage() {
                           {estimatedProfitShare.toLocaleString()} ر.س
                         </td>
                         <td style={tdStyle}>
-                          <select
+                          {can('finance', 'investors', 'approve') && (<select
                             value={item?.payoutStatus || 'جاهز للصرف'}
                             onChange={(e) => handleUpdatePayoutStatus(item.investorId, e.target.value)}
                             style={{
@@ -389,13 +401,13 @@ export default function InvestorsPage() {
                             <option value="جاهز للصرف">جاهز للصرف</option>
                             <option value="تم التحويل">تم التحويل</option>
                             <option value="معلق / إعادة استثمار">معلق / إعادة استثمار</option>
-                          </select>
+                          </select>)}
                         </td>
                         <td style={{ ...tdStyle, color: '#94a3b8' }}>{item?.notes || '-'}</td>
                         <td style={tdStyle}>
                           <div style={{ display: 'flex', gap: '8px' }}>
-                            <button onClick={() => startEdit(item)} style={iconEditBtn} title="تعديل"><FiEdit2 /></button>
-                            <button onClick={() => deleteItem(item.investorId)} style={iconDeleteBtn} title="حذف"><FiTrash2 /></button>
+                            {can('finance', 'investors', 'edit') && (<button onClick={() => startEdit(item)} style={iconEditBtn} title="تعديل"><FiEdit2 /></button>)}
+                            {can('finance', 'investors', 'delete') && (<button onClick={() => deleteItem(item.investorId)} style={iconDeleteBtn} title="حذف"><FiTrash2 /></button>)}
                           </div>
                         </td>
                       </tr>
@@ -424,7 +436,7 @@ export default function InvestorsPage() {
                     
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span style={{ fontWeight: 'bold', fontSize: '1.05rem', color: '#38bdf8' }}>{item?.name}</span>
-                      <select
+                      {can('finance', 'investors', 'approve') && (<select
                         value={item?.payoutStatus || 'جاهز للصرف'}
                         onChange={(e) => handleUpdatePayoutStatus(item.investorId, e.target.value)}
                         style={{
@@ -442,7 +454,7 @@ export default function InvestorsPage() {
                         <option value="جاهز للصرف">جاهز للصرف</option>
                         <option value="تم التحويل">تم التحويل</option>
                         <option value="معلق / إعادة استثمار">معلق / إعادة استثمار</option>
-                      </select>
+                      </select>)}
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #334155', paddingBottom: '8px', fontSize: '0.85rem' }}>
@@ -461,12 +473,12 @@ export default function InvestorsPage() {
 
                     {/* أزرار الإجراءات */}
                     <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                      <button onClick={() => startEdit(item)} style={{ ...iconEditBtn, flex: 1, padding: '10px', fontSize: '0.85rem', gap: '6px' }}>
+                      {can('finance', 'investors', 'edit') && (<button onClick={() => startEdit(item)} style={{ ...iconEditBtn, flex: 1, padding: '10px', fontSize: '0.85rem', gap: '6px' }}>
                         <FiEdit2 /> تعديل
-                      </button>
-                      <button onClick={() => deleteItem(item.investorId)} style={{ ...iconDeleteBtn, flex: 1, padding: '10px', fontSize: '0.85rem', gap: '6px' }}>
+                      </button>)}
+                      {can('finance', 'investors', 'delete') && (<button onClick={() => deleteItem(item.investorId)} style={{ ...iconDeleteBtn, flex: 1, padding: '10px', fontSize: '0.85rem', gap: '6px' }}>
                         <FiTrash2 /> حذف
-                      </button>
+                      </button>)}
                     </div>
 
                   </div>
@@ -504,21 +516,22 @@ export default function InvestorsPage() {
               <option>سنوي</option>
               <option>عند الطلب</option>
             </select>
-            
-            <label style={labelStyle}>حالة الأرباح المستحقة:</label>
-            <select style={inputStyle} value={formData.payoutStatus} onChange={e => setFormData({...formData, payoutStatus: e.target.value})} disabled={loading}>
-              <option>جاهز للصرف</option>
-              <option>تم التحويل</option>
-              <option>معلق / إعادة استثمار</option>
-            </select>
+            {can('finance', 'investors', 'approve') && (<>
+              <label style={labelStyle}>حالة الأرباح المستحقة:</label>
+              <select style={inputStyle} value={formData.payoutStatus} onChange={e => setFormData({...formData, payoutStatus: e.target.value})} disabled={loading}>
+                <option>جاهز للصرف</option>
+                <option>تم التحويل</option>
+                <option>معلق / إعادة استثمار</option>
+              </select>
+            </>)}
 
             <label style={labelStyle}>ملاحظات واتفاقية الشراكة:</label>
             <input placeholder="تفاصيل إضافية أو شروط خاصة" style={inputStyle} value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})} disabled={loading} />
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end' }}>
-              <button onClick={handleSave} style={{ ...primaryBtn, opacity: loading ? 0.7 : 1, cursor: loading ? 'not-allowed' : 'pointer' }} disabled={loading}>
+              {(can('finance', 'investors', 'create') || can('finance', 'investors', 'edit')) && (<button onClick={handleSave} style={{ ...primaryBtn, opacity: loading ? 0.7 : 1, cursor: loading ? 'not-allowed' : 'pointer' }} disabled={loading}>
                 <FiSave /> {loading ? 'جاري الحفظ والترحيل... ⏳' : 'حفظ سحابياً ✅'}
-              </button>
+              </button>)}
               <button onClick={resetForm} style={cancelBtn} disabled={loading}>إلغاء ❌</button>
             </div>
           </div>

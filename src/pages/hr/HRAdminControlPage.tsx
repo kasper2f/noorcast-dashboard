@@ -1,8 +1,10 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
-import { getHRPayrollSheet, getHRActionLogs, submitAdministrativeAction, updateEmployeeStatusInSheet } from '@/services/dbService';
+import { getHRPayrollSheet, getHRActionLogs, submitAdministrativeAction, updateEmployeeStatusInSheet, deleteHRActionFromSheet, logDashboardAction } from '@/services/dbService';
 import { FiShield, FiCheckCircle, FiDollarSign, FiUser, FiFileText, FiBriefcase, FiRefreshCw, FiSearch, FiTrash2 } from 'react-icons/fi';
 
 export default function HRAdminControlPage() {
+  const { can } = usePermissions();
   const [employees, setEmployees] = useState<any[]>([]);
   const [actionLogs, setActionLogs] = useState<any[]>([]);
   const [selectedUsername, setSelectedUsername] = useState('');
@@ -123,13 +125,8 @@ export default function HRAdminControlPage() {
 
     try {
       setLoading(true);
-      const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzlL0sfoWhBFXXoLd9ZiPu6boq9WvLlalu4_kf6DkXMdQtmf-XMM32Hxrq0TzFPga3K/exec';
-      await fetch(GOOGLE_SCRIPT_URL, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'deleteHRAction', actionId })
-      });
+      await deleteHRActionFromSheet(actionId);
+      await logDashboardAction('DELETE_HR_ACTION', actionId, 'تم حذف سجل إجراء إداري');
 
       alert("تم إرسال طلب الحذف بنجاح! 🗑️");
       await loadData();
@@ -199,16 +196,16 @@ export default function HRAdminControlPage() {
         )}
 
         {/* نموذج اعتماد الإجراء الإداري */}
-        <form onSubmit={handleSubmitAction} style={mainCardStyle}>
-          
+        {(can('hr', 'performance', 'approve')) && (<form onSubmit={handleSubmitAction} style={mainCardStyle}>
+
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '20px', marginBottom: '24px', boxSizing: 'border-box' }}>
-            
+
             <div style={inputGroupStyle}>
               <label style={labelStyle}>
                 <FiUser style={{ color: '#38bdf8' }} /> الموظف المستهدف
               </label>
-              <select 
-                value={selectedUsername} 
+              <select
+                value={selectedUsername}
                 onChange={(e) => setSelectedUsername(e.target.value)}
                 style={selectStyle}
               >
@@ -230,8 +227,8 @@ export default function HRAdminControlPage() {
               <label style={labelStyle}>
                 <FiBriefcase style={{ color: '#f59e0b' }} /> قسم الإجراء الإداري
               </label>
-              <select 
-                value={categoryType} 
+              <select
+                value={categoryType}
                 onChange={(e) => {
                   setCategoryType(e.target.value);
                   if (e.target.value === 'جزاءات') setActionType('خصم تأخير');
@@ -252,8 +249,8 @@ export default function HRAdminControlPage() {
               <label style={labelStyle}>
                 <FiFileText style={{ color: '#a78bfa' }} /> نوع الإجراء الدقيق
               </label>
-              <select 
-                value={actionType} 
+              <select
+                value={actionType}
                 onChange={(e) => setActionType(e.target.value)}
                 style={selectStyle}
               >
@@ -272,9 +269,9 @@ export default function HRAdminControlPage() {
               <FiDollarSign style={{ color: '#10b981' }} /> القيمة المالية (ريال سعودي) - إن وجدت
             </label>
             <div style={{ position: 'relative', width: '100%', boxSizing: 'border-box' }}>
-              <input 
-                type="number" 
-                placeholder="0.00" 
+              <input
+                type="number"
+                placeholder="0.00"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 style={inputStyle}
@@ -287,7 +284,7 @@ export default function HRAdminControlPage() {
             <label style={labelStyle}>
               <FiFileText style={{ color: '#38bdf8' }} /> السبب والمستند النظامي
             </label>
-            <textarea 
+            <textarea
               rows={3}
               placeholder="اكتب تفاصيل القرار الإداري، رقم الخطاب، أو سبب الإجازة/الجزاء..."
               value={reason}
@@ -301,7 +298,7 @@ export default function HRAdminControlPage() {
             {loading ? 'جاري الاعتماد والترحيل...' : 'اعتماد الإجراء وتحديث الحالة سحابياً 🚀'}
           </button>
 
-        </form>
+        </form>)}
 
         {/* --- شريط المتابعة والتحكم الحي السفلي --- */}
         <div style={{ marginTop: '40px' }}>
@@ -376,7 +373,7 @@ export default function HRAdminControlPage() {
                             {log.date ? new Date(log.date).toLocaleString('ar-SA') : 'غير متوفر'}
                           </td>
                           <td style={{ padding: '12px' }}>
-                            <select
+                            {(can('hr', 'employees', 'approve')) && (<select
                               value={currentEmpStatus}
                               onChange={(e) => handleInlineStatusChange(log.employeeUsername, e.target.value)}
                               style={inlineSelectStyle}
@@ -385,16 +382,16 @@ export default function HRAdminControlPage() {
                               <option value="في إجازة 🌴">🌴 في إجازة</option>
                               <option value="إجازة مرضية 🏥">🏥 إجازة مرضية</option>
                               <option value="منتهي الخدمة 📄">📄 منتهي الخدمة / استقالة</option>
-                            </select>
+                            </select>)}
                           </td>
                           <td style={{ padding: '12px', textAlign: 'center' }}>
-                            <button
+                            {(can('hr', 'performance', 'delete')) && (<button
                               onClick={() => handleDeleteLog(log.actionId)}
                               style={deleteIconBtnStyle}
                               title="حذف السجل"
                             >
                               <FiTrash2 size={16} />
-                            </button>
+                            </button>)}
                           </td>
                         </tr>
                       );
@@ -444,7 +441,7 @@ export default function HRAdminControlPage() {
 
                       {/* تغيير الحالة والحذف في الجوال */}
                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '4px', borderTop: '1px solid #334155', paddingTop: '10px', flexWrap: 'wrap' }}>
-                        <select
+                        {(can('hr', 'employees', 'approve')) && (<select
                           value={currentEmpStatus}
                           onChange={(e) => handleInlineStatusChange(log.employeeUsername, e.target.value)}
                           style={{ ...inlineSelectStyle, flex: 1, padding: '8px', minWidth: '140px' }}
@@ -453,15 +450,15 @@ export default function HRAdminControlPage() {
                           <option value="في إجازة 🌴">🌴 في إجازة</option>
                           <option value="إجازة مرضية 🏥">🏥 مرضية</option>
                           <option value="منتهي الخدمة 📄">📄 منتهي</option>
-                        </select>
+                        </select>)}
 
-                        <button
+                        {(can('hr', 'performance', 'delete')) && (<button
                           onClick={() => handleDeleteLog(log.actionId)}
                           style={{ ...deleteIconBtnStyle, padding: '8px 12px' }}
                           title="حذف السجل"
                         >
                           <FiTrash2 size={16} /> حذف
-                        </button>
+                        </button>)}
                       </div>
 
                     </div>

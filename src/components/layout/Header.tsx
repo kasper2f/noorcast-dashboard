@@ -2,40 +2,68 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { logout } from '@/firebase/auth';
 import { useAuth } from '@/hooks/useAuth';
+import { useAuthContext } from '@/context/AuthContext';
 import { ar } from '@/i18n/ar';
 import { getHRPayrollSheet, requestNotificationPermission } from '@/services/dbService';
 import { FiBell } from 'react-icons/fi';
 
+const NOORCAST_HEADER_LOGO =
+  'https://res.cloudinary.com/dfwfh4xzb/image/upload/v1790846600/%D8%AC%D8%AF%D9%8A%D8%AF_%D8%B1%D8%A7%D8%B3%D9%8A_%D8%A7%D8%A8%D9%8A%D8%B61_s6ubcr.png';
+
 export function Header({ userIdentifier }: { userIdentifier?: string; onToggleSidebar?: () => void }) {
   const { employee } = useAuth();
+  const { adminData } = useAuthContext();
   const navigate = useNavigate();
-  const [displayName, setDisplayName] = useState('abdullatif');
+  const [displayName, setDisplayName] = useState('');
   const [displayMeta, setDisplayMeta] = useState('');
 
   useEffect(() => {
+    let isMounted = true;
+
     async function resolveIdentity() {
-      if (employee && employee.fullName) {
-        setDisplayName(employee.fullName);
+      // 1. الأولوية لبيانات الجلسة النشطة الحالية (adminData) أو بيانات الموظف (employee)
+      const activeEmail = String(adminData?.email || employee?.email || userIdentifier || '').trim().toLowerCase();
+      const activeUsername = String(adminData?.username || '').trim();
+      const baseFallbackName =
+        employee?.fullName ||
+        activeUsername ||
+        (activeEmail.includes('@') ? activeEmail.split('@')[0] : activeEmail) ||
+        sessionStorage.getItem('username') ||
+        localStorage.getItem('username') ||
+        '';
+
+      if (isMounted && baseFallbackName) {
+        setDisplayName(baseFallbackName);
+      }
+
+      if (employee?.fullName) {
         const dept = ar.departments?.[employee.department] || employee.department || '';
         const role = ar.roles?.[employee.role] || employee.role || '';
-        if (dept || role) setDisplayMeta(`${dept} · ${role}`.trim());
+        if (isMounted && (dept || role)) setDisplayMeta(`${dept} · ${role}`.trim());
         return;
       }
 
+      // 2. البحث عن الاسم الكامل والمسمى الوظيفي في كشف الرواتب والموظفين حسب الإيميل أو اسم المستخدم الحالي
+      const lookupKeys = [
+        activeEmail,
+        activeUsername.toLowerCase(),
+        String(userIdentifier || '').trim().toLowerCase(),
+        String(sessionStorage.getItem('userEmail') || '').trim().toLowerCase(),
+        String(localStorage.getItem('userEmail') || '').trim().toLowerCase()
+      ].filter(Boolean);
+
+      if (lookupKeys.length === 0) return;
+
       try {
         const hrData = await getHRPayrollSheet();
-        if (Array.isArray(hrData) && hrData.length > 0) {
-          const targetKey = (userIdentifier || localStorage.getItem('userEmail') || localStorage.getItem('username') || 'abdullatif').toLowerCase().trim();
-          
+        if (isMounted && Array.isArray(hrData) && hrData.length > 0) {
           const matched = hrData.find((emp: any) => {
-            const empUser = String(emp.username || '').toLowerCase().trim();
+            const empUser = String(emp.username || '').toLowerCase().replace(/^@/, '').trim();
             const empEmail = String(emp.email || '').toLowerCase().trim();
-            const empName = String(emp.name || '').toLowerCase().trim();
-            
-            return empUser === targetKey || 
-                   empUser === `@${targetKey}` || 
-                   empEmail === targetKey || 
-                   empName.includes(targetKey);
+            return lookupKeys.some((key) => {
+              const cleanKey = key.replace(/^@/, '');
+              return (empEmail && empEmail === cleanKey) || (empUser && empUser === cleanKey);
+            });
           });
 
           if (matched && matched.name) {
@@ -45,18 +73,23 @@ export function Header({ userIdentifier }: { userIdentifier?: string; onToggleSi
           }
         }
       } catch (err) {
-        console.error("خطأ في جلب بيانات الموظف للهيدر:", err);
-      }
-
-      if (userIdentifier) {
-        setDisplayName(userIdentifier.includes('@') ? userIdentifier.split('@')[0] : userIdentifier);
+        console.error('خطأ في جلب بيانات الموظف للهيدر:', err);
       }
     }
 
     resolveIdentity();
-  }, [employee, userIdentifier]);
+    return () => {
+      isMounted = false;
+    };
+  }, [adminData?.email, adminData?.username, employee, userIdentifier]);
 
   async function handleLogout() {
+    try {
+      ['userEmail', 'username', 'currentUser', 'adminUser', 'noorcast_user'].forEach((key) => {
+        localStorage.removeItem(key);
+        sessionStorage.removeItem(key);
+      });
+    } catch {}
     await logout();
     navigate('/login');
   }
@@ -107,6 +140,9 @@ export function Header({ userIdentifier }: { userIdentifier?: string; onToggleSi
             overflow: hidden !important;
             text-overflow: ellipsis !important;
           }
+          .header-meta {
+            display: none !important;
+          }
           .header-logout-btn, .header-notif-btn {
             padding: 6px 10px !important;
             font-size: 0.75rem !important;
@@ -137,11 +173,11 @@ export function Header({ userIdentifier }: { userIdentifier?: string; onToggleSi
             ☰
           </button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <img 
-              src="https://res.cloudinary.com/dfwfh4xzb/image/upload/v1782727817/WhatsApp_Image_2026-06-21_at_12.56.07_AM_dhzswc.png" 
+              src={NOORCAST_HEADER_LOGO} 
               alt="Noorcast Logo" 
-              style={{ height: '32px', width: 'auto', objectFit: 'contain', borderRadius: '6px' }} 
+              style={{ height: '38px', width: 'auto', objectFit: 'contain' }} 
             />
             <span className="header-logo-text" style={{ fontSize: '1.1rem', fontWeight: 'bold', color: 'white' }}>
               إدارة نوركاست
@@ -149,10 +185,16 @@ export function Header({ userIdentifier }: { userIdentifier?: string; onToggleSi
           </div>
         </div>
 
-        {/* القسم الأوسط: اسم الموظف */}
+        {/* القسم الأوسط: اسم الموظف المسجل دخوله حالياً */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'white' }}>
           {displayName && (
-            <span className="header-name" style={{ fontWeight: 'bold', fontSize: '0.95rem' }}>{displayName}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: '#0f172a', padding: '6px 14px', borderRadius: '999px', border: '1px solid #334155' }}>
+              <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#22c55e', display: 'inline-block' }} />
+              <span className="header-name" style={{ fontWeight: 'bold', fontSize: '0.92rem', color: '#f8fafc' }}>{displayName}</span>
+              {displayMeta && (
+                <span className="header-meta" style={{ fontSize: '0.78rem', color: '#94a3b8' }}>({displayMeta})</span>
+              )}
+            </div>
           )}
         </div>
 

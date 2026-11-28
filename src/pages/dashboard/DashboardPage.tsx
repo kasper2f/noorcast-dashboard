@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
-import { getOrders, getHRPayrollSheet, getTasks } from '@/services/dbService';
+import { getOrders, getHREmployeesSheet, getTasks } from '@/services/dbService';
 import { FiUsers, FiCheckCircle, FiClock, FiStar, FiActivity, FiRefreshCw, FiTrendingUp } from 'react-icons/fi';
 
 export function DashboardPage() {
@@ -18,7 +18,7 @@ export function DashboardPage() {
     try {
       const [orders, hrData, tasksData] = await Promise.all([
         getOrders().catch(() => []),
-        getHRPayrollSheet().catch(() => []),
+        getHREmployeesSheet().catch(() => []),
         getTasks().catch(() => [])
       ]);
 

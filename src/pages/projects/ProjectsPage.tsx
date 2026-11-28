@@ -1,8 +1,10 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
 import { getProjects, saveProjectToSheet, deleteProjectFromSheet, getTasks, saveTaskToSheet } from '@/services/dbService';
 import { FiPlus, FiEdit2, FiTrash2, FiFolder, FiRefreshCw, FiLoader, FiMessageSquare, FiX } from 'react-icons/fi';
 
 export default function ProjectsPage() {
+  const { can } = usePermissions();
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -273,9 +275,9 @@ export default function ProjectsPage() {
             {loading ? <FiLoader className="spin" /> : <FiRefreshCw />} تحديث
           </button>
           
-          <button onClick={() => { setProject({ id: '', name: '', clientName: '', stage: 'مرحلة البدء', startDate: '', progress: '0', status: 'قيد التخطيط والتأسيس', notes: '' }); setIsModalOpen(true); }} style={primaryBtn}>
+          {can('operations', 'projects', 'create') && (<button onClick={() => { setProject({ id: '', name: '', clientName: '', stage: 'مرحلة البدء', startDate: '', progress: '0', status: 'قيد التخطيط والتأسيس', notes: '' }); setIsModalOpen(true); }} style={primaryBtn}>
             <FiPlus style={{ color: 'white' }} /> إضافة مشروع جديد
-          </button>
+          </button>)}
 
           <select style={selectStyle} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
             <option value="">كل حالات المشاريع</option>
@@ -339,9 +341,9 @@ export default function ProjectsPage() {
             </div>
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end' }}>
-              <button onClick={handleSaveProject} style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1 }} disabled={isSubmitting}>
+              {(can('operations', 'projects', 'create') || can('operations', 'projects', 'edit')) && (<button onClick={handleSaveProject} style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1 }} disabled={isSubmitting}>
                 {isSubmitting ? '⏳ جاري الحفظ...' : 'حفظ سحابياً'}
-              </button>
+              </button>)}
               <button onClick={() => setIsModalOpen(false)} style={cancelBtn} disabled={isSubmitting}>إلغاء</button>
             </div>
           </div>
@@ -481,8 +483,8 @@ export default function ProjectsPage() {
 
                   <td style={tdStyle}>
                     <div style={{ display: 'flex', gap: '8px' }}>
-                      <button onClick={() => startEdit(p)} style={actionBtn} title="تعديل المشروع"><FiEdit2 /></button>
-                      <button onClick={() => deleteProject(p.id)} style={{...actionBtn, background: '#ef4444', color: 'white'}} title="حذف المشروع"><FiTrash2 /></button>
+                      {can('operations', 'projects', 'edit') && (<button onClick={() => startEdit(p)} style={actionBtn} title="تعديل المشروع"><FiEdit2 /></button>)}
+                      {can('operations', 'projects', 'delete') && (<button onClick={() => deleteProject(p.id)} style={{...actionBtn, background: '#ef4444', color: 'white'}} title="حذف المشروع"><FiTrash2 /></button>)}
                     </div>
                   </td>
                 </tr>
@@ -572,12 +574,12 @@ export default function ProjectsPage() {
 
               {/* أزرار الإجراءات */}
               <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                <button onClick={() => startEdit(p)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#334155', gap: '6px' }}>
+                {can('operations', 'projects', 'edit') && (<button onClick={() => startEdit(p)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#334155', gap: '6px' }}>
                   <FiEdit2 /> تعديل المشروع
-                </button>
-                <button onClick={() => deleteProject(p.id)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#ef4444', color: 'white', gap: '6px' }}>
+                </button>)}
+                {can('operations', 'projects', 'delete') && (<button onClick={() => deleteProject(p.id)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#ef4444', color: 'white', gap: '6px' }}>
                   <FiTrash2 /> حذف
-                </button>
+                </button>)}
               </div>
 
             </div>

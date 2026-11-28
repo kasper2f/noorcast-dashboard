@@ -1,3 +1,4 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { useState, useEffect } from 'react';
 import { 
   getFreelanceFinanceSheet, 
@@ -9,6 +10,7 @@ import {
 import { FiPlus, FiTrash2, FiEdit2, FiSearch, FiRefreshCw, FiLoader, FiDollarSign, FiX, FiDownload, FiFilter } from 'react-icons/fi';
 
 export default function FreelancePage() {
+  const { can } = usePermissions();
   const [records, setRecords] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -266,15 +268,15 @@ export default function FreelancePage() {
         </div>
 
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <button onClick={handleExportExcel} style={{ background: '#059669', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {can('finance', 'freelanceFinance', 'export') && (<button onClick={handleExportExcel} style={{ background: '#059669', color: 'white', padding: '10px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <FiDownload /> تحميل كـ Excel 📊
-          </button>
+          </button>)}
           <button onClick={fetchData} style={secondaryBtn} disabled={loading}>
             {loading ? <FiLoader className="spin" /> : <FiRefreshCw />} تحديث
           </button>
-          <button onClick={() => handleOpenModal()} style={primaryBtn}>
+          {can('finance', 'freelanceFinance', 'create') && (<button onClick={() => handleOpenModal()} style={primaryBtn}>
             <FiPlus style={{ color: 'white' }} /> تسجيل التزام / مهمة جديدة
-          </button>
+          </button>)}
         </div>
       </div>
 
@@ -409,9 +411,9 @@ export default function FreelancePage() {
             </div>
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end' }}>
-              <button onClick={handleSave} style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1 }} disabled={isSubmitting}>
+              {(can('finance', 'freelanceFinance', 'create') || can('finance', 'freelanceFinance', 'edit')) && (<button onClick={handleSave} style={{ ...primaryBtn, opacity: isSubmitting ? 0.7 : 1 }} disabled={isSubmitting}>
                 {isSubmitting ? 'جاري الحفظ...' : 'حفظ سحابياً ✅'}
-              </button>
+              </button>)}
               <button onClick={() => setIsModalOpen(false)} style={cancelBtn} disabled={isSubmitting}>إلغاء</button>
             </div>
           </div>
@@ -463,8 +465,8 @@ export default function FreelancePage() {
 
                   <td style={tdStyle}>
                     <div style={{ display: 'flex', gap: '8px' }}>
-                      <button onClick={() => handleOpenModal(r)} style={actionBtn} title="تعديل"><FiEdit2 /></button>
-                      <button onClick={() => handleDelete(r.id)} style={{...actionBtn, background: '#ef4444', color: 'white'}} title="حذف"><FiTrash2 /></button>
+                      {can('finance', 'freelanceFinance', 'edit') && (<button onClick={() => handleOpenModal(r)} style={actionBtn} title="تعديل"><FiEdit2 /></button>)}
+                      {can('finance', 'freelanceFinance', 'delete') && (<button onClick={() => handleDelete(r.id)} style={{...actionBtn, background: '#ef4444', color: 'white'}} title="حذف"><FiTrash2 /></button>)}
                     </div>
                   </td>
                 </tr>
@@ -521,12 +523,12 @@ export default function FreelancePage() {
 
               {/* أزرار الإجراءات */}
               <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                <button onClick={() => handleOpenModal(r)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#334155', gap: '6px' }}>
+                {can('finance', 'freelanceFinance', 'edit') && (<button onClick={() => handleOpenModal(r)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#334155', gap: '6px' }}>
                   <FiEdit2 /> تعديل
-                </button>
-                <button onClick={() => handleDelete(r.id)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#ef4444', color: 'white', gap: '6px' }}>
+                </button>)}
+                {can('finance', 'freelanceFinance', 'delete') && (<button onClick={() => handleDelete(r.id)} style={{ ...actionBtn, flex: 1, padding: '10px', fontSize: '0.85rem', background: '#ef4444', color: 'white', gap: '6px' }}>
                   <FiTrash2 /> حذف
-                </button>
+                </button>)}
               </div>
 
             </div>
