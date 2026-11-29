@@ -59,6 +59,36 @@ export default function ExpensesPage() {
     }
   };
 
+  const formatBillVatDisplay = (b: any) => {
+    const treatment = String(b.vatTreatment || '').trim();
+    const hasRecordedVat =
+      b.vatAmount !== null &&
+      b.vatAmount !== undefined &&
+      String(b.vatAmount).trim() !== '';
+    const numericVat = hasRecordedVat ? cleanPrice(b.vatAmount) * b.financials.ratio : 0;
+
+    if (treatment === 'out_of_scope') {
+      return '0 ر.س (غير خاضعة)';
+    }
+    if (treatment === 'exempt') {
+      return '0 ر.س (معفاة)';
+    }
+    if (treatment === 'zero_rated') {
+      return '0 ر.س (نسبة صفرية)';
+    }
+    if (
+      b.documentStatus === 'verified' &&
+      b.recoverableVatAmount != null &&
+      String(b.recoverableVatAmount).trim() !== ''
+    ) {
+      return `${(cleanPrice(b.recoverableVatAmount) * b.financials.ratio).toLocaleString()} ر.س (مستردة)`;
+    }
+    if (hasRecordedVat) {
+      return numericVat === 0 ? '0 ر.س (بدون ضريبة)' : `${numericVat.toLocaleString()} ر.س`;
+    }
+    return 'غير مسجلة';
+  };
+
   const loadCloudAccountingData = async (forceRefresh = false) => {
     try {
       setLoading(true);
@@ -199,18 +229,36 @@ export default function ExpensesPage() {
     .filter((bill) => bill.documentStatus === 'verified' && bill.recoverableVatAmount !== '' && bill.recoverableVatAmount != null)
     .reduce((sum, bill) => sum + cleanPrice(bill.recoverableVatAmount) * bill.financials.ratio, 0);
 
-  // 💡 3. الالتزامات: تعتمد على الفواتير الواردة غير المسددة (باستبعاد المرفوضة)
-  const totalLiabilities = incomingBills
-    .filter((b) => {
-      if (b.documentStatus === 'rejected') return false;
-      const status = String(b.status || '').trim();
-      return status === 'قيد الانتظار' || status === 'معلق' || status === 'غير مسددة';
-    })
+  // 💡 3. الالتزامات القائمة:
+  // - الفواتير الواردة غير المسددة
+  // - التزامات "مرة واحدة" غير المسددة فقط
+  // - كافة الالتزامات الدورية (شهري، ربع سنوي، نصف سنوي، سنوي) تبقى قائمة حتى تُحذف أو تُلغى
+  const isUnpaidStatus = (rawStatus: any) => {
+    const status = String(rawStatus || '').trim();
+    return status === 'قيد الانتظار' || status === 'معلق' || status === 'غير مسددة';
+  };
+
+  const pendingIncomingBillsTotal = incomingBills
+    .filter((b) => b.documentStatus !== 'rejected' && isUnpaidStatus(b.status))
     .reduce((sum, b) => sum + cleanPrice(b.totalIncludingVat || b.amount || b.total), 0);
 
-  // 💡 4. صافي الضريبة والأرباح
+  const activeFixedExpensesTotal = fixedExpenses
+    .filter((fix) => {
+      const status = String(fix.status || '').trim();
+      const cycle = String(fix.billingCycle || 'شهري').trim();
+      if (status === 'ملغي' || status === 'موقوف') return false;
+      if (cycle === 'مرة واحدة') {
+        return isUnpaidStatus(status);
+      }
+      return true;
+    })
+    .reduce((sum, fix) => sum + cleanPrice(fix.amount), 0);
+
+  const totalLiabilities = pendingIncomingBillsTotal + activeFixedExpensesTotal;
+
+  // 💡 4. صافي الضريبة والأرباح (يتأثر فقط بالفواتير الصادرة والواردة دون احتساب الالتزامات الثابتة المرجعية)
   const netVatDue = totalInvoicesVat - totalBillsVat;
-  const netActualProfit = totalRevenues - totalExpenses - totalLiabilities - (netVatDue > 0 ? netVatDue : 0);
+  const netActualProfit = totalRevenues - totalExpenses - pendingIncomingBillsTotal - (netVatDue > 0 ? netVatDue : 0);
 
   const handleExportFinancialReport = () => {
     const reportTitle =
@@ -222,7 +270,7 @@ export default function ExpensesPage() {
       [reportTitle],
       [`إجمالي الإيرادات:,${totalRevenues} ر.س`],
       [`إجمالي المصروفات:,${totalExpenses} ر.س`],
-      [`إجمالي الالتزامات:,${totalLiabilities} ر.س`],
+      [`إجمالي الالتزامات القائمة:,${totalLiabilities} ر.س`],
       [`ضريبة المخرجات (الفواتير الصادرة):,${totalInvoicesVat} ر.س`],
       [`ضريبة المدخلات القابلة للاسترداد:,${totalBillsVat} ر.س`],
       [`صافي ضريبة القيمة المضافة المسجلة داخلياً:,${netVatDue} ر.س`],
@@ -391,6 +439,9 @@ export default function ExpensesPage() {
           <div style={cardStyle}>
             <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>إجمالي الالتزامات القائمة:</span>
             <strong style={{ display: 'block', fontSize: '1.4rem', color: '#38bdf8', marginTop: '5px' }}>{totalLiabilities.toLocaleString()} ر.س</strong>
+            <span style={{ display: 'block', fontSize: '0.72rem', color: '#94a3b8', marginTop: '4px' }}>
+              فواتير معلقة: {pendingIncomingBillsTotal.toLocaleString()} | دورية/قائمة: {activeFixedExpensesTotal.toLocaleString()}
+            </span>
           </div>
           <div style={cardStyle}>
             <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>صافي VAT المسجلة داخلياً (ليس إقراراً ضريبياً):</span>
@@ -446,12 +497,8 @@ export default function ExpensesPage() {
                     ))}
                     {paidIncomingBillsList.map((b: any, index: number) => {
                       const billSourceText = b.documentStatus === 'verified' ? "فاتورة واردة - تمت مراجعتها" : "فاتورة واردة - غير مراجعة";
-                      const vatDisplay =
-                        b.documentStatus === 'verified' && b.recoverableVatAmount != null && b.recoverableVatAmount !== ''
-                          ? `${(cleanPrice(b.recoverableVatAmount) * b.financials.ratio).toLocaleString()} ر.س (مستردة)`
-                          : b.vatAmount != null && b.vatAmount !== ''
-                            ? `${(cleanPrice(b.vatAmount) * b.financials.ratio).toLocaleString()} ر.س`
-                            : 'غير مسجلة';
+                      const vatDisplay = formatBillVatDisplay(b);
+                      const isZeroOrExempt = vatDisplay.startsWith('0 ر.س');
 
                       return (
                         <tr key={`bill-${b.id}`} style={{ borderBottom: '1px solid #334155', background: (index + paidInvoicesList.length) % 2 === 0 ? '#1e293b' : '#1a2638' }}>
@@ -462,7 +509,7 @@ export default function ExpensesPage() {
                           <td style={{ ...tdStyle, color: '#f87171', fontWeight: 'bold' }}>مصروف</td>
                           <td style={tdStyle}>{b.category || b.supplier}</td>
                           <td style={{ ...tdStyle, color: '#f87171', fontWeight: 'bold' }}>-{cleanPrice(b.financials.effectiveTotal).toLocaleString()} ر.س</td>
-                          <td style={{ ...tdStyle, color: '#fbbf24', fontSize: '0.85rem' }}>{vatDisplay}</td>
+                          <td style={{ ...tdStyle, color: isZeroOrExempt ? '#94a3b8' : '#fbbf24', fontSize: '0.85rem' }}>{vatDisplay}</td>
                           <td style={tdStyle}>{b.supplier}</td>
                           <td style={tdStyle}>{b.financials.statusLabel}</td>
                           <td style={{ ...tdStyle, color: '#f59e0b', fontWeight: 'bold' }}>{formatDateClean(b.dueDate || b.date)}</td>
@@ -478,7 +525,7 @@ export default function ExpensesPage() {
                         <td style={{ ...tdStyle, color: '#f87171', fontWeight: 'bold' }}>مصروف</td>
                         <td style={tdStyle}>{exp.category || 'تشغيل'}</td>
                         <td style={{ ...tdStyle, color: '#f87171', fontWeight: 'bold' }}>-{cleanPrice(exp.amount).toLocaleString()} ر.س</td>
-                        <td style={{ ...tdStyle, color: '#94a3b8', fontSize: '0.85rem' }}>-</td>
+                        <td style={{ ...tdStyle, color: '#94a3b8', fontSize: '0.85rem' }}>0 ر.س (غير خاضعة)</td>
                         <td style={tdStyle}>{exp.responsible || 'الإدارة'}</td>
                         <td style={tdStyle}>مسددة</td>
                         <td style={{ ...tdStyle, color: '#f59e0b', fontWeight: 'bold' }}>{formatDateClean(exp.date)}</td>
@@ -511,6 +558,7 @@ export default function ExpensesPage() {
 
                 {paidIncomingBillsList.map((b: any) => {
                   const billSourceText = b.documentStatus === 'verified' ? "فاتورة واردة (تمت مراجعتها)" : "فاتورة واردة (غير مراجعة)";
+                  const vatDisplay = formatBillVatDisplay(b);
                   return (
                     <div key={`bill-m-${b.id}`} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '8px', color: 'white' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -521,9 +569,9 @@ export default function ExpensesPage() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #334155', paddingTop: '8px' }}>
                         <div>
                           <span style={{ color: '#f87171', fontWeight: 'bold', fontSize: '1.05rem', display: 'block' }}>-{cleanPrice(b.financials.effectiveTotal).toLocaleString()} ر.س</span>
-                          {b.vatAmount != null && b.vatAmount !== '' && (
-                            <span style={{ fontSize: '0.75rem', color: '#fbbf24' }}>الضريبة: {(cleanPrice(b.vatAmount) * b.financials.ratio).toLocaleString()} ر.س</span>
-                          )}
+                          <span style={{ fontSize: '0.75rem', color: vatDisplay.startsWith('0 ر.س') ? '#94a3b8' : '#fbbf24' }}>
+                            الضريبة: {vatDisplay}
+                          </span>
                         </div>
                         <span style={{ padding: '3px 8px', borderRadius: '4px', background: '#334155', fontSize: '0.75rem' }}>{b.financials.statusLabel}</span>
                       </div>

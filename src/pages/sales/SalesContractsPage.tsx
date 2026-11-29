@@ -770,7 +770,7 @@ export default function SalesContractsPage() {
     printWindow.document.write(`
       <html lang="ar" dir="rtl">
         <head>
-          <title>${escapeHtml(documentNumber)} - ${escapeHtml(companyInfo.name)}</title>
+          <title>${escapeHtml(documentNumber)} - ${escapeHtml()}</title>
           <style>
             body { font-family: 'Cairo', Tahoma, sans-serif; padding: 40px; color: #1e293b; background: #fff; }
             .header { text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 20px; margin-bottom: 25px; }

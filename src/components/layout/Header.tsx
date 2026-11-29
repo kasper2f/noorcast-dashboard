@@ -8,7 +8,7 @@ import { getHRPayrollSheet, requestNotificationPermission } from '@/services/dbS
 import { FiBell } from 'react-icons/fi';
 
 const NOORCAST_HEADER_LOGO =
-  'https://res.cloudinary.com/dfwfh4xzb/image/upload/v1790846600/%D8%AC%D8%AF%D9%8A%D8%AF_%D8%B1%D8%A7%D8%B3%D9%8A_%D8%A7%D8%A8%D9%8A%D8%B61_s6ubcr.png';
+  'https://res.cloudinary.com/dfwfh4xzb/image/upload/v1795938716/noorcast-icon-on-black-fe9900_mlaqbf.png';
 
 export function Header({ userIdentifier }: { userIdentifier?: string; onToggleSidebar?: () => void }) {
   const { employee } = useAuth();
